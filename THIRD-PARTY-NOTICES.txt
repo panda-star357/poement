@@ -1,0 +1,52 @@
+Classical Chinese poetry data
+Source: https://github.com/chinese-poetry/chinese-poetry
+Revision: b8594f81a89752241442f2ce267d6f66f96704ee
+Files: 全唐诗/唐诗三百首.json; 宋词/宋词三百首.json
+Converted to simplified Chinese during packaging, validated and deduplicated.
+OpenCC was used only as a packaging tool, not shipped or required at runtime.
+
+The MIT License (MIT)
+
+Copyright (c) 2016 JackeyGao
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+Additional modern poetry originals
+Chinese originals: Wikisource, individual source revision URLs are preserved in each JSON entry. Original works marked public domain by the source.
+English originals: Project Gutenberg ebook 58611; poets.org/poem/when-you-are-old; poets.org/poem/lake-isle-innisfree; poets.org/poem/there-will-come-soft-rains. Sources are historical originals with US public-domain status; status in other jurisdictions can differ.
+New Chinese translations were prepared for this widget, not taken from published translations, and are covered by this package MIT license.
+
+
+Revised 500-work expansion
+Chinese originals: Xu Zhimo, Hu Shi, Dai Wangshu, Zhu Ziqing, Lu Xun, Wen Yiduo, Zhu Xiang, Liu Bannong and Lin Huiyin. Source and collection are recorded on each entry. Sources: shigeku.org, xuoda.com, xuges.com, kepub.net and Wikisource. Modern prefaces, commentary and publication notes were excluded. These historical authors' original works are public domain in mainland China under the applicable term; foreign jurisdictions and publication dates can differ.
+Tagore: only Stray Birds numbers 1, 6, 82, 120 and 193 (1916). Original: Project Gutenberg ebook 6524. Chinese: Zheng Zhenduo's 1922 translation, xuoda.com/xdmj/zzd/fnj/000.htm. The previous 250-work selection has been removed and replaced with this 5-work selection.
+New foreign originals: 30 complete poems selected from Project Gutenberg ebook 16436, Poems Every Child Should Know (1904); 10 poems by Sara Teasdale from ebook 596, Rivers to the Sea (1915). Each entry retains its direct source anchor. Gutenberg's books identify US public-domain status; applicable terms elsewhere can differ. Editorial commentary and anthology excerpts were excluded.
+The 40 new Chinese translations are AI-assisted translations prepared for this widget and are released under the package MIT license. They are not the work of historical or contemporary named Chinese translators. English line breaks are preserved for Chinese/English parallel reading.
+
+
+Foreign library expansion to 300 works (246 additions)
+Project Gutenberg historical English originals, ebooks: 12242 (Emily Dickinson, Poems Three Series); 1934 (William Blake); 19188 (Christina Rossetti); 32233 (W. B. Yeats); 2863 (Thomas Hardy); 5720 (A. E. Housman); 19722 (Robert Louis Stevenson); 3021 (Robert Frost); 1322 (Walt Whitman); 16615 (George William Russell / AE); 596 (Sara Teasdale). Each entry retains its source book and URL. Original texts are identified as public domain in the United States by Project Gutenberg; applicable terms elsewhere can differ. Gutenberg licence boilerplate, editorial notes and illustrations are not included as poems.
+The 246 Chinese translations were newly prepared for this widget with AI assistance, are not existing named translators’ published versions, and are provided under the package MIT licence. They have not been professionally copy-edited.
+Dickinson texts follow the historical 1890, 1891 and 1896 publication editions, which contain editorial changes and may differ from modern manuscript-based editions. Editions have not been silently combined; per-entry editionNote records this.
+
+
+Additional Song Ci expansion (1,059 works)
+Source: https://github.com/chinese-poetry/chinese-poetry
+Revision: b8594f81a89752241442f2ce267d6f66f96704ee
+Files: 宋词/ci.song.*.json (23 files, filtered for 秦观, 苏轼, 贺铸, 周邦彦, 姜夔, 黄庭坚), deduplicated against existing entries and licensed under the same MIT License above.

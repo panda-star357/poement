@@ -1,0 +1,22 @@
+# Build outputs
+build/
+*.app/
+*.zip
+*.dmg
+*.iconset/
+
+# macOS metadata
+.DS_Store
+._*
+
+# Local personal poetry & runtime state (never commit private poems)
+my-poems.json
+data/my-poems.json
+settings.json
+favorites.json
+
+# IDE / editors
+.vscode/
+.idea/
+*.swp
+*.swo

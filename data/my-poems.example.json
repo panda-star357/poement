@@ -1,0 +1,14 @@
+[
+  {
+    "id": "my-example-001",
+    "title": "示例诗题（可替换为你自己的收藏）",
+    "author": "示例作者",
+    "era": "当代",
+    "language": "zh",
+    "category": "contemporary",
+    "text": "把你喜欢的诗句写在这里\n用换行符分节\n\n也可以通过菜单栏「添加私人诗…」直接录入",
+    "tags": ["私人收藏", "示例"],
+    "favorite": false,
+    "rights": "仅限本机个人欣赏收藏，勿公开分发。"
+  }
+]
