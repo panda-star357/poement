@@ -50,7 +50,7 @@
 ### 方式二：从源码一键编译
 
 ```bash
-git clone <你的仓库地址> pian-ke-shi
+git clone https://github.com/panda-star357/pian-ke-shi.git
 cd pian-ke-shi
 
 # 编译当前架构版本（输出到 build/PianKeShi.app）
