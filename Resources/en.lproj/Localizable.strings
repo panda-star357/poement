@@ -50,7 +50,16 @@
 "取消" = "Cancel";
 "取消收藏" = "Remove from Favorites";
 "古典诗词" = "Classical";
-"古典诗词居中排版" = "Center Classical Poetry";
+"月白（素雅浅灰）" = "Moon White";
+"青瓷（温润淡青）" = "Celadon";
+"夜墨（沉静深色）" = "Night Ink";
+"跟随系统深浅色" = "Match System Appearance";
+"古诗排版" = "Classical Shi Layout";
+"横排 · 左对齐" = "Horizontal · Left";
+"横排 · 居中（词左对齐）" = "Horizontal · Centered (Shi)";
+"竖排 · 传统（五七言）" = "Vertical · Traditional (5/7-Char)";
+"极简阅读（隐藏眉标）" = "Minimal Mode (Hide Header)";
+"应时选诗" = "Seasonal & Time-Aware Selection";
 "古典诗词（全部）" = "All Classical Poetry";
 "同作者" = "By Author";
 "同作者作品（%@）" = "More by %@";

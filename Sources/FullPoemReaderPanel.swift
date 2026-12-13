@@ -165,16 +165,24 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
 
         let fMode = poem.effectiveForeignMode(settings: settings)
         let locTitle = poem.localizedTitle(readingMode: settings.readingMode, foreignMode: fMode)
+        let titleParts = poem.displayTitleParts(readingMode: settings.readingMode, foreignMode: fMode)
         let locAuthor = poem.localizedAuthor(readingMode: settings.readingMode, foreignMode: fMode)
 
         title = localized("片刻 · 诗 — 《%@》", String(describing: locTitle))
         titleLabel.font = settings.importedFont(size: 22) ?? PoemAttributedBuilder.titleFont(style: settings.fontStyle, size: 22)
-        titleLabel.stringValue = locTitle
-        metaLabel.stringValue = poem.era.isEmpty
-            ? "\(locAuthor) · \(poem.group.displayName)"
-            : "\(locAuthor) · \(poem.era) · \(poem.group.displayName)"
+        titleLabel.stringValue = titleParts.mainTitle
+        var metaParts: [String] = []
+        if let sub = titleParts.subtitle {
+            metaParts.append(sub)
+        }
+        metaParts.append(locAuthor)
+        if !poem.era.isEmpty {
+            metaParts.append(poem.era)
+        }
+        metaParts.append(poem.group.displayName)
+        metaLabel.stringValue = metaParts.joined(separator: " · ")
 
-        let centered = (poem.group == .classical && settings.classicalCentered)
+        let centered = poem.shouldCenterBody(settings: settings)
         let readerPalette = PoemAttributedBuilder.Palette(
             primary: .labelColor,
             secondary: .secondaryLabelColor,

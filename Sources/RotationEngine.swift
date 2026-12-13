@@ -24,6 +24,7 @@ final class RotationEngine {
     private(set) var allPoems: [NormalizedPoem] = []
     private(set) var poemsByKey: [String: NormalizedPoem] = [:]
     private var _searchIndex: [SearchEntry]? = nil
+    private let seasonalIndex = SeasonalImageryIndex()
     var searchIndex: [SearchEntry] {
         if let existing = _searchIndex { return existing }
         let built = allPoems.map { SearchEntry(poem: $0) }
@@ -235,6 +236,15 @@ final class RotationEngine {
         allPoems = loadedPub + loadedPriv
         poemsByKey = Dictionary(uniqueKeysWithValues: allPoems.map { ($0.key, $0) })
         _searchIndex = nil
+        if settings.seasonalSelection {
+            if persistChanges {
+                seasonalIndex.rebuildAsync(poems: allPoems)
+            } else {
+                seasonalIndex.rebuildSync(poems: allPoems)
+            }
+        } else {
+            seasonalIndex.clear()
+        }
         warnings = newWarnings
         lastPubMod = fileModDate(pubURL)
         lastPrivMod = fileModDate(privURL)
@@ -389,9 +399,19 @@ final class RotationEngine {
         }
     }
 
-    func pickNextPoem(excludingKey: String? = nil) -> NormalizedPoem? {
+    var seasonalIndexedPoemCount: Int {
+        seasonalIndex.indexedCount
+    }
+
+    func seasonalMultiplier(for poem: NormalizedPoem, at date: Date = Date()) -> Double {
+        seasonalIndex.weightMultiplier(for: poem.key, at: date)
+    }
+
+    func pickNextPoem(excludingKey: String? = nil, at now: Date = Date()) -> NormalizedPoem? {
         let rawPool = filteredPool()
         guard !rawPool.isEmpty else { return nil }
+        let seasonalCtx: SeasonalContext? = settings.seasonalSelection ? SeasonalClock.context(for: now) : nil
+        let seasonalFlagsMap: [String: ImageryFlags] = settings.seasonalSelection ? seasonalIndex.flagsSnapshot() : [:]
 
         // Strictly honor positive category weights: zero-weight categories are never drawn when any positive category exists.
         var pool = rawPool
@@ -479,13 +499,20 @@ final class RotationEngine {
             }
         }
 
-        // Step 2: Author pick (sqrt(N) weighting by default)
+        // Step 2: Author pick (sqrt(N) weighting by default + gentle seasonal nudge)
         var authorCandidates = groupCandidates
         if settings.balanceAuthors && settings.scope != .author {
             let byAuthor = Dictionary(grouping: groupCandidates, by: \.author)
             if byAuthor.count >= 2 {
                 let weightedAuthors: [(String, Double)] = byAuthor.map { author, poems in
-                    let w = settings.useSqrtAuthorWeight ? sqrt(Double(poems.count)) : 1.0
+                    var w = settings.useSqrtAuthorWeight ? sqrt(Double(poems.count)) : 1.0
+                    if let ctx = seasonalCtx {
+                        let sumSeasonal = poems.reduce(0.0) {
+                            $0 + SeasonalImageryIndex.weightMultiplier(flags: seasonalFlagsMap[$1.key], context: ctx)
+                        }
+                        let meanSeasonal = sumSeasonal / Double(poems.count)
+                        w *= min(1.25, meanSeasonal)
+                    }
                     return (author, w)
                 }
                 if let chosenAuthor = weightedRandomPick(weightedAuthors), let list = byAuthor[chosenAuthor] {
@@ -494,9 +521,12 @@ final class RotationEngine {
             }
         }
 
-        // Step 3: Poem pick (slight unread freshness boost)
+        // Step 3: Poem pick (slight unread freshness boost + seasonal/time-of-day weight)
         let weightedPoems = authorCandidates.map { poem -> (NormalizedPoem, Double) in
-            let w = readKeySet.contains(poem.key) ? 1.0 : 1.25
+            var w = readKeySet.contains(poem.key) ? 1.0 : 1.25
+            if let ctx = seasonalCtx {
+                w *= SeasonalImageryIndex.weightMultiplier(flags: seasonalFlagsMap[poem.key], context: ctx)
+            }
             return (poem, w)
         }
         return weightedRandomPick(weightedPoems) ?? authorCandidates.randomElement()
@@ -520,7 +550,7 @@ final class RotationEngine {
         return items.last?.0
     }
 
-    func next(isManual: Bool = true, recordMemory: Bool = true) {
+    func next(isManual: Bool = true, recordMemory: Bool = true, at now: Date = Date()) {
         if isManual && isPinnedActive {
             clearPin(save: persistChanges)
         }
@@ -542,7 +572,7 @@ final class RotationEngine {
             }
         }
 
-        guard let picked = pickNextPoem(excludingKey: currentPoem?.key) else {
+        guard let picked = pickNextPoem(excludingKey: currentPoem?.key, at: now) else {
             sessionHistory = []
             sessionHistoryIndex = -1
             onPoemChanged?(nil, warnings, true)
@@ -771,9 +801,22 @@ final class RotationEngine {
         let oldInterval = settings.intervalMinutes
         let oldPaused = settings.paused
         let oldPauseHover = settings.pauseOnHoverOrScroll
+        let oldSeasonalSelection = settings.seasonalSelection
 
         mutator(&settings)
         settings = settings.clamped()
+
+        if settings.seasonalSelection != oldSeasonalSelection {
+            if settings.seasonalSelection {
+                if persistChanges {
+                    seasonalIndex.rebuildAsync(poems: allPoems)
+                } else {
+                    seasonalIndex.rebuildSync(poems: allPoems)
+                }
+            } else {
+                seasonalIndex.clear()
+            }
+        }
 
         if !settings.pauseOnHoverOrScroll && oldPauseHover {
             isHoverPaused = false

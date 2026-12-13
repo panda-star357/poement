@@ -9,6 +9,11 @@ final class SealBadgeView: NSView {
             labelLayer.string = character
         }
     }
+    var sealColor: NSColor = NSColor(srgbRed: 0.722, green: 0.231, blue: 0.165, alpha: 0.94) {
+        didSet {
+            layer?.backgroundColor = sealColor.cgColor
+        }
+    }
     var showsDropShadow: Bool = true {
         didSet {
             updateShadow()
@@ -239,6 +244,33 @@ enum PoemAttributedBuilder {
         let shadowBlur: CGFloat
         let shadowAlpha: CGFloat
         let sealDropShadow: Bool
+        let sealBackgroundColor: NSColor
+
+        init(
+            primary: NSColor,
+            secondary: NSColor,
+            parallelEnglish: NSColor,
+            edge: NSColor,
+            divider: NSColor,
+            useOutline: Bool,
+            strokeWidth: CGFloat,
+            shadowBlur: CGFloat,
+            shadowAlpha: CGFloat,
+            sealDropShadow: Bool,
+            sealBackgroundColor: NSColor = NSColor(srgbRed: 0.722, green: 0.231, blue: 0.165, alpha: 0.94)
+        ) {
+            self.primary = primary
+            self.secondary = secondary
+            self.parallelEnglish = parallelEnglish
+            self.edge = edge
+            self.divider = divider
+            self.useOutline = useOutline
+            self.strokeWidth = strokeWidth
+            self.shadowBlur = shadowBlur
+            self.shadowAlpha = shadowAlpha
+            self.sealDropShadow = sealDropShadow
+            self.sealBackgroundColor = sealBackgroundColor
+        }
     }
 
     struct ExcerptResult {
@@ -247,8 +279,8 @@ enum PoemAttributedBuilder {
         let totalLines: Int
     }
 
-    static func palette(for settings: AppSettings) -> Palette {
-        switch settings.visualTheme {
+    static func palette(for settings: AppSettings, isSystemDark: Bool = false) -> Palette {
+        switch settings.resolvedTheme(isSystemDark: isSystemDark) {
         case .transparent:
             let primary = settings.textColor
             let isLightText = primary.luminance > 140
@@ -300,6 +332,60 @@ enum PoemAttributedBuilder {
                 shadowBlur: 0,
                 shadowAlpha: 0,
                 sealDropShadow: false
+            )
+        case .moonWhite:
+            let ink = NSColor(srgbRed: 53/255.0, green: 69/255.0, blue: 74/255.0, alpha: 1.0)       // #35454A
+            let muted = NSColor(srgbRed: 108/255.0, green: 124/255.0, blue: 128/255.0, alpha: 1.0) // #6C7C80
+            let eng = NSColor(srgbRed: 78/255.0, green: 94/255.0, blue: 99/255.0, alpha: 1.0)      // #4E5E63
+            let seal = NSColor(srgbRed: 181/255.0, green: 69/255.0, blue: 54/255.0, alpha: 0.94)  // #B54536
+            return Palette(
+                primary: ink,
+                secondary: muted,
+                parallelEnglish: eng,
+                edge: .clear,
+                divider: muted,
+                useOutline: false,
+                strokeWidth: 0,
+                shadowBlur: 0,
+                shadowAlpha: 0,
+                sealDropShadow: false,
+                sealBackgroundColor: seal
+            )
+        case .celadon:
+            let ink = NSColor(srgbRed: 52/255.0, green: 75/255.0, blue: 69/255.0, alpha: 1.0)       // #344B45
+            let muted = NSColor(srgbRed: 99/255.0, green: 123/255.0, blue: 116/255.0, alpha: 1.0)  // #637B74
+            let eng = NSColor(srgbRed: 72/255.0, green: 97/255.0, blue: 90/255.0, alpha: 1.0)      // #48615A
+            let seal = NSColor(srgbRed: 174/255.0, green: 65/255.0, blue: 53/255.0, alpha: 0.94)  // #AE4135
+            return Palette(
+                primary: ink,
+                secondary: muted,
+                parallelEnglish: eng,
+                edge: .clear,
+                divider: muted,
+                useOutline: false,
+                strokeWidth: 0,
+                shadowBlur: 0,
+                shadowAlpha: 0,
+                sealDropShadow: false,
+                sealBackgroundColor: seal
+            )
+        case .nightInk:
+            let ink = NSColor(srgbRed: 227/255.0, green: 223/255.0, blue: 213/255.0, alpha: 1.0)   // #E3DFD5
+            let muted = NSColor(srgbRed: 166/255.0, green: 161/255.0, blue: 150/255.0, alpha: 1.0) // #A6A196
+            let eng = NSColor(srgbRed: 201/255.0, green: 196/255.0, blue: 184/255.0, alpha: 1.0)   // #C9C4B8
+            let seal = NSColor(srgbRed: 198/255.0, green: 107/255.0, blue: 87/255.0, alpha: 0.94)  // #C66B57
+            return Palette(
+                primary: ink,
+                secondary: muted,
+                parallelEnglish: eng,
+                edge: .clear,
+                divider: muted,
+                useOutline: false,
+                strokeWidth: 0,
+                shadowBlur: 0,
+                shadowAlpha: 0,
+                sealDropShadow: false,
+                sealBackgroundColor: seal
             )
         }
     }
@@ -372,24 +458,59 @@ enum PoemAttributedBuilder {
         return out
     }
 
+    enum VerseLayoutStyle {
+        case classicalRegularCentered
+        case classicalCiOrIrregular
+        case classicalLeft
+        case modernOrForeign
+    }
+
+    static func verseLayoutStyle(for poem: NormalizedPoem, centered: Bool) -> VerseLayoutStyle {
+        if poem.group != .classical {
+            return .modernOrForeign
+        }
+        if centered && poem.isRegularClassicalVerse {
+            return .classicalRegularCentered
+        }
+        if poem.isCi || !poem.isRegularClassicalVerse {
+            return .classicalCiOrIrregular
+        }
+        return .classicalLeft
+    }
+
     static func buildHeader(poem: NormalizedPoem, isFavorite: Bool, settings: AppSettings, palette: Palette, centered: Bool) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let fMode = poem.effectiveForeignMode(settings: settings)
-        let titleText = poem.localizedTitle(readingMode: settings.readingMode, foreignMode: fMode)
+        let titleParts = poem.displayTitleParts(readingMode: settings.readingMode, foreignMode: fMode)
         let authorText = poem.localizedAuthor(readingMode: settings.readingMode, foreignMode: fMode)
 
         let titlePara = NSMutableParagraphStyle()
         titlePara.alignment = centered ? .center : .left
         titlePara.lineHeightMultiple = 1.42
-        titlePara.paragraphSpacing = 6
+        titlePara.paragraphSpacing = (titleParts.subtitle == nil) ? 6 : 3
 
         let tFont = settings.importedFont(size: CGFloat(settings.titleFontSize)) ?? titleFont(style: settings.fontStyle, size: CGFloat(settings.titleFontSize))
-        out.append(NSAttributedString(string: titleText + "\n", attributes: [
+        out.append(NSAttributedString(string: titleParts.mainTitle + "\n", attributes: [
             .font: tFont,
             .foregroundColor: palette.primary,
             .kern: 2.0,
             .paragraphStyle: titlePara
         ]))
+
+        if let subtitle = titleParts.subtitle {
+            let subPara = NSMutableParagraphStyle()
+            subPara.alignment = centered ? .center : .left
+            subPara.lineHeightMultiple = 1.3
+            subPara.paragraphSpacing = 5
+            let subSize = CGFloat(max(12.5, settings.fontSize * 0.76))
+            let subFont = settings.importedFont(size: subSize) ?? chineseBodyFont(style: settings.fontStyle, size: subSize)
+            out.append(NSAttributedString(string: subtitle + "\n", attributes: [
+                .font: subFont,
+                .foregroundColor: palette.secondary.withAlphaComponent(0.90),
+                .kern: 1.0,
+                .paragraphStyle: subPara
+            ]))
+        }
 
         let authorPara = NSMutableParagraphStyle()
         authorPara.alignment = centered ? .center : .left
@@ -417,6 +538,35 @@ enum PoemAttributedBuilder {
         return out
     }
 
+    static func buildMinimalFooter(poem: NormalizedPoem, isFavorite: Bool, settings: AppSettings, palette: Palette, centered: Bool) -> NSAttributedString {
+        let fMode = poem.effectiveForeignMode(settings: settings)
+        let titleParts = poem.displayTitleParts(readingMode: settings.readingMode, foreignMode: fMode)
+        let authorText = poem.localizedAuthor(readingMode: settings.readingMode, foreignMode: fMode)
+
+        let para = NSMutableParagraphStyle()
+        para.alignment = centered ? .center : .right
+        para.lineHeightMultiple = 1.2
+
+        let sigSize = CGFloat(max(12.0, settings.fontSize * 0.68))
+        let sigFont = settings.importedFont(size: sigSize) ?? chineseBodyFont(style: settings.fontStyle, size: sigSize)
+        let sigText = "\(authorText) · \(titleParts.mainTitle)"
+        let out = NSMutableAttributedString(string: sigText, attributes: [
+            .font: sigFont,
+            .foregroundColor: palette.secondary.withAlphaComponent(0.92),
+            .kern: 1.0,
+            .paragraphStyle: para
+        ])
+        if isFavorite {
+            let heartColor = NSColor(srgbRed: 0.851, green: 0.290, blue: 0.220, alpha: 0.95)
+            out.append(NSAttributedString(string: "  ♥", attributes: [
+                .font: NSFont.systemFont(ofSize: sigSize * 0.92),
+                .foregroundColor: heartColor,
+                .paragraphStyle: para
+            ]))
+        }
+        return out
+    }
+
     static func buildBody(poem: NormalizedPoem, settings: AppSettings, palette: Palette, centered: Bool) -> NSAttributedString {
         let fontSize = CGFloat(settings.fontSize)
         let zhFont = settings.importedFont(size: fontSize) ?? chineseBodyFont(style: settings.fontStyle, size: fontSize)
@@ -429,16 +579,18 @@ enum PoemAttributedBuilder {
 
         if poem.language != "zh", settings.readingMode != "original", settings.showTranslation, fMode != .originalOnly, !poem.translation.isEmpty {
             let out = NSMutableAttributedString()
-            appendVerseBlock(poem.translation, font: zhFont, color: palette.primary, fontSize: fontSize, topGap: 0, centered: false, compactClassical: false, to: out)
+            appendVerseBlock(poem.translation, font: zhFont, color: palette.primary, secondaryColor: palette.secondary, fontSize: fontSize, topGap: 0, layoutStyle: .modernOrForeign, to: out)
             if fMode == .bilingual && poem.language == "en" {
-                appendVerseBlock(poem.text, font: enFont, color: palette.parallelEnglish, fontSize: fontSize, topGap: 22, centered: false, compactClassical: false, to: out)
+                appendVerseBlock(poem.text, font: enFont, color: palette.parallelEnglish, secondaryColor: palette.secondary, fontSize: fontSize, topGap: 22, layoutStyle: .modernOrForeign, to: out)
             }
             return out
         }
 
         let primaryFont = (poem.language == "en") ? enFont : zhFont
+        let layoutStyle = verseLayoutStyle(for: poem, centered: centered)
+        let effectiveText = poem.displayBodyText()
         let out = NSMutableAttributedString()
-        appendVerseBlock(poem.text, font: primaryFont, color: palette.primary, fontSize: fontSize, topGap: 0, centered: centered, compactClassical: (poem.group == .classical), to: out)
+        appendVerseBlock(effectiveText, font: primaryFont, color: palette.primary, secondaryColor: palette.secondary, fontSize: fontSize, topGap: 0, layoutStyle: layoutStyle, to: out)
         return out
     }
 
@@ -473,17 +625,19 @@ enum PoemAttributedBuilder {
             displayText = poem.translation
             displayFont = zhFont
         } else {
-            displayText = poem.text
+            displayText = poem.displayBodyText()
             displayFont = (poem.language == "en") ? enFont : zhFont
         }
 
         let linesCount = displayText.components(separatedBy: CharacterSet.newlines)
             .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             .count
-        let compactClassical = (poem.group == .classical) && (poem.language == "zh")
-        let excerptText = pickFittingTextExcerpt(rawText: displayText, font: displayFont, color: palette.primary, fontSize: fontSize, centered: centered, compactClassical: compactClassical, width: width, maxHeight: maxHeight)
+        let layoutStyle: VerseLayoutStyle = (poem.language == "zh" && poem.group == .classical)
+            ? verseLayoutStyle(for: poem, centered: centered)
+            : .modernOrForeign
+        let excerptText = pickFittingTextExcerpt(rawText: displayText, font: displayFont, color: palette.primary, secondaryColor: palette.secondary, fontSize: fontSize, layoutStyle: layoutStyle, width: width, maxHeight: maxHeight)
         let out = NSMutableAttributedString()
-        appendVerseBlock(excerptText, font: displayFont, color: palette.primary, fontSize: fontSize, topGap: 0, centered: centered, compactClassical: compactClassical, to: out)
+        appendVerseBlock(excerptText, font: displayFont, color: palette.primary, secondaryColor: palette.secondary, fontSize: fontSize, topGap: 0, layoutStyle: layoutStyle, to: out)
         return ExcerptResult(attributed: out, isTruncated: true, totalLines: max(totalLines, linesCount))
     }
 
@@ -534,9 +688,9 @@ enum PoemAttributedBuilder {
         rawText: String,
         font: NSFont,
         color: NSColor,
+        secondaryColor: NSColor,
         fontSize: CGFloat,
-        centered: Bool,
-        compactClassical: Bool,
+        layoutStyle: VerseLayoutStyle,
         width: CGFloat,
         maxHeight: CGFloat
     ) -> String {
@@ -551,7 +705,7 @@ enum PoemAttributedBuilder {
             for stanza in stanzas.dropLast() {
                 let candidate = (fittingStanzas + [stanza]).joined(separator: "\n\n")
                 let attr = NSMutableAttributedString()
-                appendVerseBlock(candidate, font: font, color: color, fontSize: fontSize, topGap: 0, centered: centered, compactClassical: compactClassical, to: attr)
+                appendVerseBlock(candidate, font: font, color: color, secondaryColor: secondaryColor, fontSize: fontSize, topGap: 0, layoutStyle: layoutStyle, to: attr)
                 if measureHeight(attr, width: width) <= maxHeight {
                     fittingStanzas.append(stanza)
                 } else {
@@ -573,7 +727,7 @@ enum PoemAttributedBuilder {
         for count in 3..<lines.count {
             let candidate = lines.prefix(count).joined(separator: "\n")
             let attr = NSMutableAttributedString()
-            appendVerseBlock(candidate, font: font, color: color, fontSize: fontSize, topGap: 0, centered: centered, compactClassical: compactClassical, to: attr)
+            appendVerseBlock(candidate, font: font, color: color, secondaryColor: secondaryColor, fontSize: fontSize, topGap: 0, layoutStyle: layoutStyle, to: attr)
             if measureHeight(attr, width: width) <= maxHeight {
                 maxFitting = count
             } else {
@@ -642,10 +796,10 @@ enum PoemAttributedBuilder {
         _ text: String,
         font: NSFont,
         color: NSColor,
+        secondaryColor: NSColor,
         fontSize: CGFloat,
         topGap: CGFloat,
-        centered: Bool,
-        compactClassical: Bool,
+        layoutStyle: VerseLayoutStyle,
         to target: NSMutableAttributedString
     ) {
         let rawLines = text.components(separatedBy: CharacterSet.newlines)
@@ -663,28 +817,90 @@ enum PoemAttributedBuilder {
             }
         }
 
-        let lineSpacing = compactClassical ? fontSize * 0.32 : fontSize * 0.45
-        let stanzaGap = compactClassical ? fontSize * 0.95 : fontSize * 1.25
-        let normalGap = compactClassical ? fontSize * 0.28 : fontSize * 0.42
+        let lineSpacing: CGFloat
+        let stanzaGap: CGFloat
+        let normalGap: CGFloat
+        switch layoutStyle {
+        case .classicalRegularCentered:
+            lineSpacing = fontSize * 0.26
+            normalGap = fontSize * 0.14
+            stanzaGap = fontSize * 0.90
+        case .classicalCiOrIrregular:
+            lineSpacing = fontSize * 0.30
+            normalGap = fontSize * 0.18
+            stanzaGap = fontSize * 0.95
+        case .classicalLeft:
+            lineSpacing = fontSize * 0.28
+            normalGap = fontSize * 0.16
+            stanzaGap = fontSize * 0.90
+        case .modernOrForeign:
+            lineSpacing = fontSize * 0.34
+            normalGap = fontSize * 0.16
+            stanzaGap = fontSize * 1.05
+        }
+
+        let trailingPuncts = CharacterSet(charactersIn: "，。！？；：、")
+        let openingPuncts = CharacterSet(charactersIn: "“‘（《「『")
+        let noteSize = max(12.5, fontSize * 0.72)
+        let noteFont = NSFont(descriptor: font.fontDescriptor, size: noteSize) ?? NSFont.systemFont(ofSize: noteSize)
+        let noteColor = secondaryColor.withAlphaComponent(0.84)
+        var inNoteSection = false
 
         for (index, entry) in nonEmptyEntries.enumerated() {
-            let para = NSMutableParagraphStyle()
-            para.alignment = centered ? .center : .left
-            para.firstLineHeadIndent = 0
-            para.headIndent = centered ? 0 : fontSize
-            para.lineSpacing = lineSpacing
-            if index == 0 {
-                para.paragraphSpacingBefore = topGap
-            } else {
-                para.paragraphSpacingBefore = entry.isStanzaStart ? stanzaGap : normalGap
+            var isNoteStart = false
+            if !inNoteSection && NormalizedPoem.isEditorialNoteMarker(entry.line) {
+                inNoteSection = true
+                isNoteStart = true
             }
+
+            let para = NSMutableParagraphStyle()
+            let lineFont: NSFont
+            let lineColor: NSColor
+
+            if inNoteSection {
+                para.alignment = .left
+                para.firstLineHeadIndent = 0
+                para.headIndent = 0
+                para.lineSpacing = noteSize * 0.32
+                if index == 0 {
+                    para.paragraphSpacingBefore = topGap
+                } else {
+                    para.paragraphSpacingBefore = isNoteStart ? fontSize * 1.05 : noteSize * 0.42
+                }
+                lineFont = noteFont
+                lineColor = noteColor
+            } else {
+                switch layoutStyle {
+                case .classicalRegularCentered:
+                    para.alignment = .center
+                    let hasTrailingPunct = entry.line.unicodeScalars.last.map { trailingPuncts.contains($0) } ?? false
+                    let hasOpeningPunct = entry.line.unicodeScalars.first.map { openingPuncts.contains($0) } ?? false
+                    // Shift line slightly right so the Hanzi block visually centers despite trailing CJK punctuation.
+                    let opticalShift = (hasTrailingPunct && !hasOpeningPunct) ? fontSize * 0.65 : 0
+                    para.firstLineHeadIndent = opticalShift
+                    para.headIndent = opticalShift
+                case .classicalCiOrIrregular, .classicalLeft, .modernOrForeign:
+                    para.alignment = .left
+                    para.firstLineHeadIndent = 0
+                    para.headIndent = 0
+                }
+                para.lineSpacing = lineSpacing
+                if index == 0 {
+                    para.paragraphSpacingBefore = topGap
+                } else {
+                    para.paragraphSpacingBefore = entry.isStanzaStart ? stanzaGap : normalGap
+                }
+                lineFont = font
+                lineColor = color
+            }
+
             let suffix = (index == nonEmptyEntries.count - 1) ? "" : "\n"
             if index == 0 && target.length > 0 {
                 target.append(NSAttributedString(string: "\n"))
             }
             target.append(NSAttributedString(string: entry.line + suffix, attributes: [
-                .font: font,
-                .foregroundColor: color,
+                .font: lineFont,
+                .foregroundColor: lineColor,
                 .paragraphStyle: para
             ]))
         }

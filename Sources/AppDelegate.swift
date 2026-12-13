@@ -103,6 +103,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(handleSystemAppearanceChanged(_:)),
+            name: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil
+        )
 
         engine.start()
         window.orderFrontRegardless()
@@ -110,11 +116,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         NotificationCenter.default.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
         engine.stop()
     }
 
     @objc private func handleScreenChange(_ note: Notification) {
         window.repositionForScreenChange()
+    }
+
+    @objc private func handleSystemAppearanceChanged(_ note: Notification) {
+        guard engine.settings.followSystemAppearance else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.window.repositionForScreenChange()
+        }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -274,6 +288,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sqrtItem.isEnabled = s.balanceAuthors
         strategyMenu.addItem(sqrtItem)
 
+        let seasonalItem = NSMenuItem(title: localized("应时选诗"), action: #selector(actionToggleSeasonalSelection), keyEquivalent: "")
+        seasonalItem.target = self
+        seasonalItem.state = s.seasonalSelection ? .on : .off
+        strategyMenu.addItem(seasonalItem)
+
         strategyMenu.addItem(.separator())
         let clearMemItem = NSMenuItem(title: localized("清空最近 300 首去重记忆"), action: #selector(actionClearDedupMemory), keyEquivalent: "")
         clearMemItem.target = self
@@ -314,9 +333,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let item = NSMenuItem(title: theme.displayName, action: #selector(actionSelectTheme(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = theme.rawValue
-            item.state = (s.visualTheme == theme) ? .on : .off
+            item.state = (!s.followSystemAppearance && s.visualTheme == theme) ? .on : .off
             themeMenu.addItem(item)
         }
+        themeMenu.addItem(.separator())
+        let followSysItem = NSMenuItem(title: localized("跟随系统深浅色"), action: #selector(actionToggleFollowSystemAppearance), keyEquivalent: "")
+        followSysItem.target = self
+        followSysItem.state = s.followSystemAppearance ? .on : .off
+        themeMenu.addItem(followSysItem)
         let themeRoot = NSMenuItem(title: localized("外观风格"), action: nil, keyEquivalent: "")
         themeRoot.submenu = themeMenu
         styleMenu.addItem(themeRoot)
@@ -386,10 +410,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         longRoot.submenu = longMenu
         styleMenu.addItem(longRoot)
 
+        let classicalLayoutMenu = NSMenu()
+        for mode in ClassicalLayoutMode.allCases {
+            let item = NSMenuItem(title: mode.displayName, action: #selector(actionSelectClassicalLayout(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = (s.classicalLayoutMode == mode) ? .on : .off
+            classicalLayoutMenu.addItem(item)
+        }
+        let classicalLayoutRoot = NSMenuItem(title: localized("古诗排版"), action: nil, keyEquivalent: "")
+        classicalLayoutRoot.submenu = classicalLayoutMenu
+        styleMenu.addItem(classicalLayoutRoot)
+
         styleMenu.addItem(.separator())
 
         let toggleItems: [(String, Bool, Selector)] = [
-            (localized("古典诗词居中排版"), s.classicalCentered, #selector(actionToggleClassicalCentered)),
+            (localized("极简阅读（隐藏眉标）"), s.minimalMode, #selector(actionToggleMinimalMode)),
             (localized("切换柔和淡入效果"), s.enableFadeTransition, #selector(actionToggleFadeTransition)),
             (localized("悬停与滚动时暂停轮播"), s.pauseOnHoverOrScroll, #selector(actionTogglePauseOnHover)),
             (localized("中文自适应列宽"), s.autoWidth, #selector(actionToggleAutoWidth)),
@@ -634,7 +670,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func actionSelectTheme(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let theme = VisualTheme(rawValue: raw) else { return }
-        engine.updateSettings { $0.visualTheme = theme }
+        engine.updateSettings { s in
+            s.followSystemAppearance = false
+            s.visualTheme = theme
+            if theme.isDarkTheme {
+                s.darkTheme = theme
+            } else {
+                s.lightTheme = theme
+            }
+        }
+    }
+
+    @objc private func actionToggleFollowSystemAppearance() {
+        engine.updateSettings { s in
+            s.followSystemAppearance.toggle()
+            if s.followSystemAppearance && !s.visualTheme.isDarkTheme {
+                s.lightTheme = s.visualTheme
+            }
+        }
     }
 
     @objc private func actionSelectFontStyle(_ sender: NSMenuItem) {
@@ -728,13 +781,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.updateSettings { $0.useSqrtAuthorWeight.toggle() }
     }
 
+    @objc private func actionToggleSeasonalSelection() {
+        engine.updateSettings { $0.seasonalSelection.toggle() }
+    }
+
     @objc private func actionClearDedupMemory() {
         engine.clearDedupMemory()
     }
 
-    @objc private func actionToggleClassicalCentered() {
-        engine.updateSettings { $0.classicalCentered.toggle() }
+    @objc private func actionSelectClassicalLayout(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let mode = ClassicalLayoutMode(rawValue: raw) else { return }
+        engine.updateSettings { s in
+            s.classicalLayoutMode = mode
+            s.classicalCentered = (mode == .centered)
+        }
         refreshOpenReadingWindows()
+    }
+
+    @objc private func actionToggleMinimalMode() {
+        engine.updateSettings { $0.minimalMode.toggle() }
     }
 
     @objc private func actionToggleFadeTransition() {

@@ -42,12 +42,20 @@ private func runSelfTest() -> Int32 {
         guard assertCheck(w.isFinite && w >= minExpected && w <= 560, "invalid displayWidth \(w) for \(p.key)") else { return 1 }
     }
 
-    // Legacy v1.0 settings migration check
+    // Legacy v1.0 & v1.4 settings migration check
     let legacyJSON = """
     {"autoWidth":true,"balanceAuthors":true,"balanceCategories":true,"fontSize":20,"fontStyle":"kaiti","intervalMinutes":3,"paused":false,"readingMode":"zh-first","right":48,"scope":"all","showHoverControls":true,"showTranslation":true,"textColorHex":"#fffdf7","titleFontSize":22,"top":120,"visualTheme":"frostedGlass","width":320}
     """.data(using: .utf8)!
     guard let migrated = try? JSONDecoder().decode(AppSettings.self, from: legacyJSON),
-          assertCheck(migrated.visualTheme == .frostedGlass && migrated.fontStyle == .kaiti && migrated.fontSize == 20 && migrated.titleFontSize == 22 && migrated.intervalMinutes == 3 && migrated.categoryWeightMode == .equal, "legacy settings migration mismatch") else {
+          assertCheck(migrated.visualTheme == .frostedGlass && migrated.fontStyle == .kaiti && migrated.fontSize == 20 && migrated.titleFontSize == 22 && migrated.intervalMinutes == 3 && migrated.categoryWeightMode == .equal && migrated.classicalLayoutMode == .left && !migrated.minimalMode && !migrated.followSystemAppearance && migrated.seasonalSelection, "legacy settings migration mismatch") else {
+        return 1
+    }
+
+    let centeredLegacyJSON = """
+    {"classicalCentered":true,"visualTheme":"frostedGlass"}
+    """.data(using: .utf8)!
+    guard let centeredMigrated = try? JSONDecoder().decode(AppSettings.self, from: centeredLegacyJSON),
+          assertCheck(centeredMigrated.classicalLayoutMode == .centered && centeredMigrated.classicalCentered, "legacy classicalCentered migration mismatch") else {
         return 1
     }
 
@@ -418,11 +426,187 @@ private func runSelfTest() -> Int32 {
     let liBaiPool = engine.filteredPool(for: .author, authorOverride: "李白")
     guard assertCheck(liBaiPool.allSatisfy { $0.author == "李白" } && !liBaiPool.isEmpty, "author filter failed") else { return 1 }
 
+    // 5. Phase 5: Differentiated Shi vs Ci classification, title parsing & optical alignment
+    var centeredSettings = settings
+    centeredSettings.classicalCentered = true
+    centeredSettings.classicalLayoutMode = .centered
+    if let jys = engine.publicPoems.first(where: { $0.id == "li-bai-jing-ye-si" }) {
+        guard assertCheck(!jys.isCi && jys.isRegularClassicalVerse && jys.shouldCenterBody(settings: centeredSettings) && jys.sealCharacter == "诗", "JingYeSi Shi classification mismatch") else { return 1 }
+    }
+    if let xlb = engine.publicPoems.first(where: { $0.id == "su-shi-ti-xi-lin-bi" }) {
+        guard assertCheck(!xlb.isCi && xlb.isRegularClassicalVerse && xlb.shouldCenterBody(settings: centeredSettings) && xlb.sealCharacter == "诗", "SuShi TiXiLinBi misclassified as Ci") else { return 1 }
+    }
+    if let ciPoem = engine.publicPoems.first(where: { $0.isCi }) {
+        let widthCi = ciPoem.displayWidth(baseWidth: settings.width, fontSize: settings.fontSize, titleFontSize: settings.titleFontSize, autoWidth: settings.autoWidth)
+        let parts = ciPoem.displayTitleParts(readingMode: settings.readingMode)
+        guard assertCheck(!ciPoem.isRegularClassicalVerse && !ciPoem.shouldCenterBody(settings: centeredSettings) && ciPoem.sealCharacter == "词", "Ci classification mismatch"),
+              assertCheck(widthCi >= CGFloat(settings.width) && widthCi <= 460.0, "Ci width out of bounds: \(widthCi)"),
+              assertCheck(parts.subtitle == nil && !parts.mainTitle.isEmpty, "Redundant first-line Ci subtitle was not trimmed: \(parts)") else { return 1 }
+    }
+    let titledCi = NormalizedPoem(
+        key: "synthetic-ci",
+        id: "synthetic-ci",
+        origin: .publicLib,
+        group: .classical,
+        language: "zh",
+        title: "水调歌头 · 丙辰中秋",
+        author: "苏轼",
+        titleZh: nil,
+        authorZh: nil,
+        era: "宋",
+        text: "明月几时有？把酒问青天。\n不知天上宫阙，今夕是何年。",
+        translation: "",
+        parallelLines: nil,
+        tags: ["宋词"],
+        defaultFavorite: false,
+        source: nil
+    )
+    let titledParts = titledCi.displayTitleParts(readingMode: "zh-first")
+    guard assertCheck(titledParts.mainTitle == "水调歌头" && titledParts.subtitle == "丙辰中秋", "Distinct Ci subtitle was lost: \(titledParts)") else { return 1 }
+
+    if let irregularShi = engine.publicPoems.first(where: { $0.title.contains("蜀道难") || $0.title.contains("将进酒") }) {
+        guard assertCheck(!irregularShi.isCi && !irregularShi.isRegularClassicalVerse && !irregularShi.shouldCenterBody(settings: centeredSettings), "Irregular Shi should stay left-aligned") else { return 1 }
+    }
+
+    if let shiLian = engine.publicPoems.first(where: { $0.id == "modern-398455eee5603cd70cf1" }) {
+        let w = shiLian.displayWidth(baseWidth: settings.width, fontSize: settings.fontSize, titleFontSize: settings.titleFontSize, autoWidth: settings.autoWidth)
+        guard assertCheck(w < 420.0, "Footnote ballooned displayWidth of 《我的失恋》: \(w)") else { return 1 }
+        let pal = PoemAttributedBuilder.palette(for: settings)
+        let body = PoemAttributedBuilder.buildBody(poem: shiLian, settings: settings, palette: pal, centered: false)
+        let str = body.string as NSString
+        let noteRange = str.range(of: "【注释】")
+        guard assertCheck(noteRange.location != NSNotFound, "Missing 【注释】 in 《我的失恋》"),
+              let noteFont = body.attribute(.font, at: noteRange.location, effectiveRange: nil) as? NSFont,
+              let verseFont = body.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
+              let notePara = body.attribute(.paragraphStyle, at: noteRange.location, effectiveRange: nil) as? NSParagraphStyle else {
+            return 1
+        }
+        guard assertCheck(noteFont.pointSize < verseFont.pointSize, "Footnote font size not smaller than verse"),
+              assertCheck(notePara.headIndent == 0, "Hanging indent still applied on modern/note text") else { return 1 }
+    }
+
+    // 6. Phase 6 (v1.5 + v1.6): Song Ci stanza splitting, vertical 5/7-char eligibility, seasonal imagery
+    let ciPoems = engine.publicPoems.filter { $0.isCi }
+    var splitCiCount = 0
+    for cp in ciPoems {
+        if CiStanzaSplitter.splitIndex(for: cp) != nil {
+            splitCiCount += 1
+        }
+    }
+    guard assertCheck(splitCiCount >= 600, "too few Song Ci split: \(splitCiCount)") else { return 1 }
+
+    let huanXiSha = ciPoems.filter { $0.displayTitleParts(readingMode: "zh-first").mainTitle == "浣溪沙" }
+    guard assertCheck(huanXiSha.count >= 70 && huanXiSha.allSatisfy { CiStanzaSplitter.splitIndex(for: $0) == 3 }, "浣溪沙 split mismatch") else { return 1 }
+
+    for tune in ["水调歌头", "菩萨蛮", "蝶恋花", "满江红", "念奴娇", "清平乐"] {
+        let matching = ciPoems.filter { $0.displayTitleParts(readingMode: "zh-first").mainTitle == tune }
+        if !matching.isEmpty {
+            let splitHits = matching.filter { CiStanzaSplitter.formattedText(for: $0).contains("\n\n") }.count
+            guard assertCheck(splitHits > 0, "Expected at least one \(tune) split into two stanzas") else { return 1 }
+        }
+    }
+    for singleTune in ["如梦令", "调笑令"] {
+        let singles = ciPoems.filter { $0.displayTitleParts(readingMode: "zh-first").mainTitle == singleTune }
+        guard assertCheck(singles.allSatisfy { CiStanzaSplitter.splitIndex(for: $0) == nil }, "Single-stanza \(singleTune) must not split") else { return 1 }
+    }
+
+    let verticalEligibleCount = engine.publicPoems.filter { $0.isVerticalEligible }.count
+    guard assertCheck(verticalEligibleCount >= 240 && verticalEligibleCount <= 280, "unexpected vertical-eligible count: \(verticalEligibleCount)") else { return 1 }
+    if let jys = engine.publicPoems.first(where: { $0.id == "li-bai-jing-ye-si" }) {
+        guard assertCheck(jys.isVerticalEligible, "静夜思 should be vertical eligible") else { return 1 }
+    }
+    if let wei24 = engine.publicPoems.first(where: { $0.author == "韦应物" && $0.title.contains("送杨氏女") }) {
+        guard assertCheck(!wei24.isVerticalEligible, "24-line 送杨氏女 should NOT be vertical eligible") else { return 1 }
+    }
+    if let zhangJi = engine.publicPoems.first(where: { $0.id == "cp-a1001b0479cf86dc7342" }) {
+        var vertSettings = settings
+        vertSettings.classicalLayoutMode = .vertical
+        let cleaned = zhangJi.displayBodyText()
+        guard assertCheck(zhangJi.isVerticalEligible && zhangJi.shouldUseVerticalLayout(settings: vertSettings), "近试上张籍水部 with [妆] should be vertical eligible"),
+              assertCheck(!cleaned.contains("[") && cleaned.contains("妆罢低声问夫壻"), "Bracketed char [妆] not cleaned for display") else { return 1 }
+    }
+    guard assertCheck(ciPoems.allSatisfy { !$0.isVerticalEligible }, "Song Ci must never be vertical eligible") else { return 1 }
+
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+    let winterDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 21))!
+    let springDate = cal.date(from: DateComponents(year: 2026, month: 4, day: 5, hour: 7))!
+    let summerDate = cal.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 13))!
+    let autumnDate = cal.date(from: DateComponents(year: 2026, month: 9, day: 23, hour: 18))!
+    guard assertCheck(SeasonalClock.season(for: winterDate) == .winter && SeasonalClock.activeSolarTerm(for: winterDate)?.name == "冬至" && SeasonalClock.dayPeriod(for: winterDate, calendar: cal) == .evening, "winter solstice check failed"),
+          assertCheck(SeasonalClock.season(for: springDate) == .spring && SeasonalClock.activeSolarTerm(for: springDate)?.name == "清明" && SeasonalClock.dayPeriod(for: springDate, calendar: cal) == .dawn, "qingming check failed"),
+          assertCheck(SeasonalClock.season(for: summerDate) == .summer && SeasonalClock.activeSolarTerm(for: summerDate)?.name == "夏至" && SeasonalClock.dayPeriod(for: summerDate, calendar: cal) == .midday, "summer solstice check failed"),
+          assertCheck(SeasonalClock.season(for: autumnDate) == .autumn && SeasonalClock.activeSolarTerm(for: autumnDate)?.name == "秋分" && SeasonalClock.dayPeriod(for: autumnDate, calendar: cal) == .dusk, "autumn equinox check failed") else {
+        return 1
+    }
+    for p in pool.prefix(200) {
+        let m = engine.seasonalMultiplier(for: p, at: winterDate)
+        guard assertCheck(m >= 1.0 && m <= 1.45, "seasonal multiplier out of bounds: \(m)") else { return 1 }
+    }
+
+    // Regression 1: All vertical-eligible poems across 3 fonts × 2 minimal modes × 2 favorite states (~3,096 combos)
+    let verticalPoems = engine.publicPoems.filter { $0.isVerticalEligible }
+    let vView = VerticalPoemView()
+    var verticalChecks = 0
+    for fs in FontStyle.allCases {
+        var testSet = settings
+        testSet.fontStyle = fs
+        testSet.importedFontName = nil
+        let palette = PoemAttributedBuilder.palette(for: testSet)
+        for minMode in [false, true] {
+            for fav in [false, true] {
+                for vp in verticalPoems {
+                    vView.update(poem: vp, isFavorite: fav, settings: testSet, palette: palette, minimalMode: minMode)
+                    guard assertCheck(vView.verifyAllColumnsVisible(), "vertical column clipped/hidden: poem=\(vp.id) font=\(fs.rawValue) minimal=\(minMode) fav=\(fav)") else {
+                        return 1
+                    }
+                    verticalChecks += 1
+                }
+            }
+        }
+    }
+
+    // Regression 2: Seasonal English whole-word boundaries & Chinese compound anti-false-positives
+    let enFalsePos = SeasonalImageryIndex.computeFlags(title: "Test", tags: [], text: "tears train start may", translation: "")
+    guard assertCheck(!enFalsePos.contains(.midday) && !enFalsePos.contains(.rain) && !enFalsePos.contains(.lateNight) && !enFalsePos.contains(.spring), "English substring false positive: \(enFalsePos.rawValue)") else {
+        return 1
+    }
+    let zhFalsePos = SeasonalImageryIndex.computeFlags(title: "杂感", tags: [], text: "朝代更迭，岁月如梭，梅雨纷纷", translation: "")
+    guard assertCheck(!zhFalsePos.contains(.dawn) && !zhFalsePos.contains(.evening) && !zhFalsePos.contains(.moon) && !zhFalsePos.contains(.winter) && !zhFalsePos.contains(.plum), "Chinese false positive: \(zhFalsePos.rawValue)"),
+          assertCheck(zhFalsePos.contains(.summer) && zhFalsePos.contains(.rain), "梅雨 should match summer + rain") else {
+        return 1
+    }
+    let multiSeason = SeasonalImageryIndex.computeFlags(title: "四季", tags: [], text: "春风拂柳，荷花映日，秋霜染枫，飞雪漫天", translation: "")
+    guard assertCheck(multiSeason.intersection(ImageryFlags.allSeasons).isEmpty, "Multi-season (>=3) poem must clear season specificity") else {
+        return 1
+    }
+    let winterMoon = SeasonalImageryIndex.computeFlags(title: "冬夜", tags: [], text: "明月照飞雪", translation: "")
+    guard assertCheck(winterMoon.contains(.moon) && winterMoon.contains(.snow) && winterMoon.contains(.winter) && !winterMoon.contains(.spring), "明月照飞雪 seasonal match failed") else {
+        return 1
+    }
+
+    // Regression 3: Fast seasonal sync rebuild (< 1.0s) & zero index work when seasonalSelection is disabled
+    let t0 = DispatchTime.now()
+    let perfIndex = SeasonalImageryIndex()
+    perfIndex.rebuildSync(poems: pool)
+    let rebuildSec = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1_000_000_000.0
+    guard assertCheck(perfIndex.indexedCount > 0 && rebuildSec < 1.0, String(format: "seasonal rebuild too slow: %.3fs", rebuildSec)) else {
+        return 1
+    }
+    var disabledSeasonalSettings = settings
+    disabledSeasonalSettings.seasonalSelection = false
+    let disabledEngine = RotationEngine(settings: disabledSeasonalSettings, persistChanges: false)
+    disabledEngine.reloadLibraries(advanceIfNeeded: false)
+    guard assertCheck(disabledEngine.seasonalIndexedPoemCount == 0, "seasonalIndex should remain empty when seasonalSelection is false") else {
+        return 1
+    }
+
     print("SELF-TEST PASS")
     print("libraryDir=\(engine.libraryDir.path)")
     print("public=\(pubCount) private=\(privCount) pool=\(pool.count)")
     print("songCiMasters=\(engine.count(for: .songCiMasters)) modernAndContemporary=\(engine.count(for: .modernAndContemporary))")
-    print("Phases 1-4 + v1.2.1 regression assertions passed")
+    print(String(format: "ciStanzaSplits=%d/%d verticalEligible=%d verticalMatrix=%d seasonalRebuild=%.3fs", splitCiCount, ciPoems.count, verticalEligibleCount, verticalChecks, rebuildSec))
+    print("Phases 1-6 (v1.5 + v1.6) regression assertions passed")
     return 0
 }
 
@@ -545,6 +729,44 @@ private func runBenchmark() -> Int32 {
         print(String(format: "  300首近期重复: %d 次 | 日均160次重复: %.1f 次 | 5首内同作者重复: %d 次", m.recent300Repeats, m.avgDaily160Repeats, m.recent5AuthorRepeats))
         print(String(format: "  16位单首外国诗人总占比: %.2f%%", m.singlePoemForeignSharePct))
     }
+
+    // 5-scenario seasonal simulation (2,000 draws each)
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+    let scenarios: [(label: String, seasonalOn: Bool, date: Date)] = [
+        ("春季清晨（清明 07:00）", true, cal.date(from: DateComponents(year: 2026, month: 4, day: 5, hour: 7))!),
+        ("夏季正午（夏至 13:00）", true, cal.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 13))!),
+        ("秋季黄昏（秋分 18:00）", true, cal.date(from: DateComponents(year: 2026, month: 9, day: 23, hour: 18))!),
+        ("冬季深夜（冬至 23:30）", true, cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 23, minute: 30))!),
+        ("应时关闭基线（同冬至夜）", false, cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 23, minute: 30))!),
+    ]
+
+    let simIndex = SeasonalImageryIndex()
+    simIndex.rebuildSync(poems: pool)
+    let simDraws = 2_000
+    print("\n=== 五场景应时选诗模拟（各 \(simDraws) 次，推荐比例 30/15/40/15）===")
+    for sc in scenarios {
+        var scSettings = recSettings
+        scSettings.seasonalSelection = sc.seasonalOn
+        let scEngine = RotationEngine(settings: scSettings, persistChanges: false)
+        scEngine.reloadLibraries(advanceIfNeeded: false)
+        let ctx = SeasonalClock.context(for: sc.date, calendar: cal)
+        var seasonalMatchedHits = 0
+        let scMetrics = simulateBenchmark(name: sc.label, draws: simDraws, pool: pool) { _ in
+            scEngine.next(isManual: false, at: sc.date)
+            let p = scEngine.currentPoem!
+            if simIndex.weightMultiplier(for: p.key, context: ctx) > 1.001 {
+                seasonalMatchedHits += 1
+            }
+            return p
+        }
+        let cPct = Double(scMetrics.groupCounts[.classical] ?? 0) * 100.0 / Double(simDraws)
+        let mPct = Double(scMetrics.groupCounts[.modernChinese] ?? 0) * 100.0 / Double(simDraws)
+        let pPct = Double(scMetrics.groupCounts[.privateModern] ?? 0) * 100.0 / Double(simDraws)
+        let fPct = Double(scMetrics.groupCounts[.foreign] ?? 0) * 100.0 / Double(simDraws)
+        let hitPct = Double(seasonalMatchedHits) * 100.0 / Double(simDraws)
+        print(String(format: "  [%@] 分类 %.1f%%/%.1f%%/%.1f%%/%.1f%% | 应时命中 %.1f%% | 300内重复 %d", sc.label, cPct, mPct, pPct, fPct, hitPct, scMetrics.recent300Repeats))
+    }
     return 0
 }
 
@@ -606,6 +828,7 @@ private func runSmokeTest() -> Int32 {
     settings.visualTheme = .transparent
     settings.fontStyle = .songti
     settings.classicalCentered = true
+    settings.classicalLayoutMode = .centered
     window.render(poem: sPoem, isFavorite: false, canGoPrevious: false, warnings: [], settings: settings, isNewPoem: true)
     window.orderFrontRegardless()
     guard let px1 = verifyNonEmptyPixels(in: window.contentView!, label: "classical-centered") else { return 1 }
@@ -647,6 +870,45 @@ private func runSmokeTest() -> Int32 {
         settings.showTranslation = (mode != .originalOnly)
         window.render(poem: ePoem, isFavorite: false, canGoPrevious: true, warnings: [], settings: settings, isNewPoem: true)
         guard verifyNonEmptyPixels(in: window.contentView!, label: "foreign-\(mode.rawValue)") != nil else { return 1 }
+    }
+
+    // Case 4b: Traditional Vertical (5/7-char), Minimal Mode & New Themes (moonWhite, celadon, nightInk)
+    guard let vertPoem = engine.publicPoems.first(where: { $0.isVerticalEligible }) else {
+        print("SMOKE-TEST FAIL: no vertical-eligible poem")
+        return 1
+    }
+    var vSettings = settings
+    vSettings.fontStyle = .kaiti
+    vSettings.classicalLayoutMode = .vertical
+    vSettings.minimalMode = false
+    vSettings.visualTheme = .moonWhite
+    window.render(poem: vertPoem, isFavorite: true, canGoPrevious: true, warnings: [], settings: vSettings, isNewPoem: true)
+    guard window.isVerticalLayoutActive,
+          let pxVert = verifyNonEmptyPixels(in: window.contentView!, label: "vertical-moonWhite") else {
+        print("SMOKE-TEST FAIL: vertical layout failed")
+        return 1
+    }
+
+    vSettings.minimalMode = true
+    vSettings.visualTheme = .celadon
+    window.render(poem: vertPoem, isFavorite: false, canGoPrevious: true, warnings: [], settings: vSettings, isNewPoem: true)
+    guard window.isVerticalLayoutActive && window.isMinimalLayoutActive,
+          verifyNonEmptyPixels(in: window.contentView!, label: "vertical-minimal-celadon") != nil else {
+        print("SMOKE-TEST FAIL: vertical minimal celadon failed")
+        return 1
+    }
+
+    vSettings.classicalLayoutMode = .left
+    vSettings.visualTheme = .nightInk
+    if let ciPoem = engine.publicPoems.first(where: { $0.isCi }) {
+        window.render(poem: ciPoem, isFavorite: true, canGoPrevious: true, warnings: [], settings: vSettings, isNewPoem: true)
+        guard !window.isVerticalLayoutActive && window.isMinimalLayoutActive,
+              let pxMinimalNight = verifyNonEmptyPixels(in: window.contentView!, label: "minimal-ci-nightInk") else {
+            print("SMOKE-TEST FAIL: minimal Ci nightInk failed")
+            return 1
+        }
+        _ = pxVert
+        _ = pxMinimalNight
     }
 
     let desktopRssMB = currentRSSMegabytes()

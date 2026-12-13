@@ -22,12 +22,14 @@ Poement makes **no network requests, has no account system, no telemetry, and no
   - **Classical Chinese poetry (1,688)**: *Three Hundred Tang Poems*, *Three Hundred Song Ci Poems*, and dedicated selections from six major Song ci poets: Qin Guan, Su Shi, He Zhu, Zhou Bangyan, Jiang Kui, and Huang Tingjian.
   - **Modern Chinese poetry and prose poems (460)**: public-domain works by Xu Zhimo, Hu Shi, Dai Wangshu, Zhu Ziqing, Lu Xun, Wen Yiduo, Zhu Xiang, Liu Bannong, Lin Huiyin, and others.
   - **Foreign poetry (300)**: 33 poets including Dickinson, Yeats, Frost, Whitman, Blake, Keats, Shelley, Wordsworth, and Tagore, with **line-by-line Bilingual**, **Chinese Translation Only**, and **Original Only** modes.
-- **Three desktop visual styles**:
+- **Six desktop visual themes**:
   - **Ink (Transparent)**: warm white text with a fine dark outline and a subtle shadow, readable on light and dark wallpapers.
   - **Frosted Glass**: native macOS `NSVisualEffectView` material.
   - **Warm Paper**: a rice-paper card with ink-toned typography.
+  - **Moon White**, **Celadon**, and **Night Ink**: traditional Chinese palettes with optional automatic switching with macOS Light/Dark appearance.
+- **Chinese poetry typography & minimal reading**: non-destructive **Song Ci upper/lower stanza splitting**, native **Core Text traditional vertical layout** for regular 5/7-character classical verse, centered horizontal layout, and **Minimal Mode** (hides header chrome and places signature + red seal beside/below the verse).
 - **Native three-pane Library Browser** (`⌘O`): real-time search across titles, authors, poems, translations, eras, and tags; browse by category, author, Favorites, Recent, Unread, or Six Song Masters; show any poem on desktop or rotate a single author.
-- **Memory-aware rotation engine**: persists 300-poem dedup and 5-author dedup across restarts; weights authors by √N; supports equal categories, recommended weights (Private 40 · Classical 30 · Modern 15 · World 15), or custom category weights, plus a 100-step Previous/Next history.
+- **Memory-aware & seasonal rotation engine**: persists 300-poem dedup and 5-author dedup across restarts; weights authors by √N; supports equal categories, recommended weights (Private 40 · Classical 30 · Modern 15 · World 15), or custom category weights, plus a 100-step Previous/Next history and offline **Seasonal Selection** guided by solar terms and 7 day periods (no network or location access).
 - **Thoughtful interaction**:
   - Streamlined menu bar controls (**Rotation & Scope**, **Appearance & Layout**, **Library Management**, **Open at Login**, **About Poement**).
   - Auto-pauses rotation while hovering or scrolling; hover capsule for Previous / Next / Favorite / Copy Full Poem.
@@ -167,12 +169,15 @@ The binary includes non-destructive test modes. Combine them with `--library-dir
 
 ```text
 .
-├── Sources/                     # Swift / AppKit sources (13 files, no third-party runtime deps)
-│   ├── main.swift               # Entry point and --self-test / --smoke-test / --check-update
+├── Sources/                     # Swift / AppKit sources (16 files, no third-party runtime deps)
+│   ├── main.swift               # Entry point and --self-test / --smoke-test / --benchmark / --check-update
 │   ├── AppDelegate.swift        # Menu bar, launch at login, About, update check
-│   ├── DesktopPoemWindow.swift  # Transparent/frosted/paper desktop window and hover capsule
-│   ├── OutlinedTextView.swift   # Outlined text, seal badge, typography layout
-│   ├── RotationEngine.swift     # Balanced rotation, history, directory watching
+│   ├── DesktopPoemWindow.swift  # Desktop window, traditional palettes, and hover capsule
+│   ├── OutlinedTextView.swift   # Outlined text, seal badge, horizontal typography layout
+│   ├── VerticalPoemView.swift   # Native Core Text vertical classical poetry renderer
+│   ├── CiStanzaSplitter.swift   # Non-destructive 3-tier Song Ci stanza splitter
+│   ├── SeasonalImagery.swift    # Offline 24-solar-term, day-period, and imagery index
+│   ├── RotationEngine.swift     # Balanced rotation, seasonal weighting, history, file watching
 │   ├── Models.swift             # Library validation, first-run setup, settings
 │   ├── AddPoemPanel.swift       # Add private poem panel
 │   ├── FullPoemReaderPanel.swift# Full-poem reader

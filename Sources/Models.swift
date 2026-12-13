@@ -52,12 +52,36 @@ enum VisualTheme: String, Codable, CaseIterable {
     case transparent
     case frostedGlass
     case warmPaper
+    case moonWhite
+    case celadon
+    case nightInk
 
     var displayName: String {
         switch self {
         case .transparent: return localized("无框浮墨（纯透明）")
         case .frostedGlass: return localized("轻雾磨砂（玻璃卡片）")
         case .warmPaper: return localized("素笺宣纸（米黄纸卡）")
+        case .moonWhite: return localized("月白（素雅浅灰）")
+        case .celadon: return localized("青瓷（温润淡青）")
+        case .nightInk: return localized("夜墨（沉静深色）")
+        }
+    }
+
+    var isDarkTheme: Bool {
+        self == .nightInk
+    }
+}
+
+enum ClassicalLayoutMode: String, Codable, CaseIterable {
+    case left
+    case centered
+    case vertical
+
+    var displayName: String {
+        switch self {
+        case .left: return localized("横排 · 左对齐")
+        case .centered: return localized("横排 · 居中（词左对齐）")
+        case .vertical: return localized("竖排 · 传统（五七言）")
         }
     }
 }
@@ -162,6 +186,11 @@ enum PoemScope: String, Codable, CaseIterable {
     }
 }
 
+struct DisplayTitleParts {
+    let mainTitle: String
+    let subtitle: String?
+}
+
 struct NormalizedPoem {
     let key: String
     let id: String
@@ -188,18 +217,108 @@ struct NormalizedPoem {
         Self.songCiMastersSet.contains(author) && group == .classical
     }
 
+    var isCi: Bool {
+        guard group == .classical, !tags.contains("古诗") else { return false }
+        return tags.contains("宋词") || tags.contains("宋词选") || tags.contains("全宋词") || tags.contains("词")
+    }
+
+    static func isEditorialNoteMarker(_ trimmedLine: String) -> Bool {
+        switch trimmedLine {
+        case "【注释】", "【注】", "【题解】", "【说明】", "【按】":
+            return true
+        default:
+            return trimmedLine.hasPrefix("注释：") || trimmedLine.hasPrefix("注：")
+        }
+    }
+
+    private static let versePunctuationSet = CharacterSet(charactersIn: "，。！？、；：（）《》“”‘’[]【】〔〕「」『』,.!?;:-·・")
+
+    private static func strippedVerseText(_ s: String) -> String {
+        let strippedScalars = s.unicodeScalars.filter { scalar in
+            !CharacterSet.whitespacesAndNewlines.contains(scalar) && !versePunctuationSet.contains(scalar)
+        }
+        return String(String.UnicodeScalarView(strippedScalars))
+    }
+
+    /// Regular classical verse (五言/七言绝句、律诗等齐言诗); excludes 宋词 and 杂言乐府.
+    var isRegularClassicalVerse: Bool {
+        guard group == .classical, !isCi else { return false }
+        let lengths = text.components(separatedBy: CharacterSet.newlines)
+            .map { Self.strippedVerseText($0).count }
+            .filter { $0 > 0 }
+        guard let minLen = lengths.min(), let maxLen = lengths.max() else { return false }
+        return maxLen <= 9 && (maxLen - minLen) <= 2
+    }
+
+    /// Strict eligibility for native CoreText vertical layout: 5-char or 7-char quatrains (4 lines) and octaves (8 lines).
+    var isVerticalEligible: Bool {
+        guard group == .classical, !isCi, language == "zh" else { return false }
+        let lines = text.components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard lines.count == 4 || lines.count == 8 else { return false }
+        let lengths = lines.map { Self.strippedVerseText($0).count }
+        guard let firstLen = lengths.first, firstLen == 5 || firstLen == 7 else { return false }
+        guard lengths.allSatisfy({ $0 == firstLen }) else { return false }
+        let mainTitle = displayTitleParts(readingMode: "zh-first").mainTitle
+        return mainTitle.count <= 12
+    }
+
+    func displayBodyText() -> String {
+        let base = isCi ? CiStanzaSplitter.formattedText(for: self) : text
+        guard group == .classical, base.contains("[") else { return base }
+        return base.replacingOccurrences(
+            of: #"\[([\p{Han}])\]"#,
+            with: "$1",
+            options: .regularExpression
+        )
+    }
+
+    func shouldCenterBody(settings: AppSettings) -> Bool {
+        (settings.classicalLayoutMode == .centered || settings.classicalLayoutMode == .vertical) && isRegularClassicalVerse
+    }
+
+    func shouldUseVerticalLayout(settings: AppSettings) -> Bool {
+        settings.classicalLayoutMode == .vertical && isVerticalEligible
+    }
+
     var sealCharacter: String {
         switch group {
         case .classical:
-            if tags.contains("宋词") || tags.contains("宋词选") || tags.contains("全宋词") || isSongCiMaster {
-                return "词"
-            }
-            return "诗"
+            return isCi ? "词" : "诗"
         case .modernChinese, .privateModern:
             return "新"
         case .foreign:
             return "译"
         }
+    }
+
+    func displayTitleParts(readingMode: String, foreignMode: ForeignDisplayMode = .bilingual) -> DisplayTitleParts {
+        let locTitle = localizedTitle(readingMode: readingMode, foreignMode: foreignMode)
+        guard isCi else {
+            return DisplayTitleParts(mainTitle: locTitle, subtitle: nil)
+        }
+        let splitRange = locTitle.range(of: " · ") ?? locTitle.range(of: "·")
+        guard let range = splitRange else {
+            return DisplayTitleParts(mainTitle: locTitle, subtitle: nil)
+        }
+        let cipai = String(locTitle[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawSub = String(locTitle[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cipai.isEmpty else {
+            return DisplayTitleParts(mainTitle: locTitle, subtitle: nil)
+        }
+        guard !rawSub.isEmpty else {
+            return DisplayTitleParts(mainTitle: cipai, subtitle: nil)
+        }
+        let firstLine = text.components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
+        let strippedSub = Self.strippedVerseText(rawSub)
+        let strippedFirst = Self.strippedVerseText(firstLine)
+        if !strippedSub.isEmpty && !strippedFirst.isEmpty && strippedFirst.hasPrefix(strippedSub) {
+            return DisplayTitleParts(mainTitle: cipai, subtitle: nil)
+        }
+        return DisplayTitleParts(mainTitle: cipai, subtitle: rawSub)
     }
 
     var nonEmptyLineCount: Int {
@@ -267,19 +386,38 @@ struct NormalizedPoem {
             }
             return u
         }
-        let lines = text.components(separatedBy: CharacterSet.newlines)
-        let longest = lines.map(textUnits).max() ?? 0.0
+        let rawLines = text.components(separatedBy: CharacterSet.newlines)
+        var verseLines: [String] = []
+        for raw in rawLines {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if Self.isEditorialNoteMarker(trimmed) {
+                break
+            }
+            if !trimmed.isEmpty {
+                verseLines.append(trimmed)
+            }
+        }
+        let linesForWidth = verseLines.isEmpty ? rawLines : verseLines
+        let longest = linesForWidth.map(textUnits).max() ?? 0.0
         if group == .classical {
-            let bodyW = ceil(longest * fontSize + fontSize * 1.8)
-            let locTitle = localizedTitle(readingMode: "zh-first")
+            let titleParts = displayTitleParts(readingMode: "zh-first")
             let locAuthor = localizedAuthor(readingMode: "zh-first")
             let meta = era.isEmpty ? locAuthor : "\(locAuthor) · \(era)"
-            let headerW = ceil(max(textUnits(locTitle) * titleFontSize, textUnits(meta) * fontSize * 0.72) + 28.0)
-            let needed = max(bodyW, headerW)
-            if needed < baseWidth {
-                return CGFloat(max(220.0, min(baseWidth, needed)))
+            let subtitleW = titleParts.subtitle.map { textUnits($0) * max(12.5, fontSize * 0.76) } ?? 0.0
+            let headerW = ceil(max(textUnits(titleParts.mainTitle) * titleFontSize, subtitleW, textUnits(meta) * fontSize * 0.72) + 28.0)
+
+            if isRegularClassicalVerse {
+                let bodyW = ceil(longest * fontSize + fontSize * 1.8)
+                let needed = max(bodyW, headerW)
+                if needed < baseWidth {
+                    return CGFloat(max(220.0, min(baseWidth, needed)))
+                }
+                return CGFloat(min(560.0, needed))
             }
-            return CGFloat(min(560.0, needed))
+            // Ci and irregular classical poems stay left-aligned at comfortable book-like widths
+            let bodyW = ceil(longest * fontSize + fontSize * 0.8)
+            let needed = max(bodyW, headerW)
+            return CGFloat(max(baseWidth, min(460.0, needed)))
         }
         let computed = ceil(longest * fontSize + fontSize)
         return CGFloat(max(baseWidth, min(560.0, computed)))
@@ -354,6 +492,12 @@ struct AppSettings: Codable {
     var readingMode: String = "zh-first"
     var foreignDisplayMode: ForeignDisplayMode = .bilingual
     var classicalCentered: Bool = false
+    var classicalLayoutMode: ClassicalLayoutMode = .left
+    var minimalMode: Bool = false
+    var seasonalSelection: Bool = true
+    var followSystemAppearance: Bool = false
+    var lightTheme: VisualTheme = .frostedGlass
+    var darkTheme: VisualTheme = .nightInk
     var longPoemMode: LongPoemMode = .scroll
     var enableFadeTransition: Bool = true
     var pauseOnHoverOrScroll: Bool = true
@@ -363,6 +507,11 @@ struct AppSettings: Codable {
     var categoryWeights: CategoryWeights = CategoryWeights()
     var useSqrtAuthorWeight: Bool = true
     var showHoverControls: Bool = true
+
+    func resolvedTheme(isSystemDark: Bool) -> VisualTheme {
+        guard followSystemAppearance else { return visualTheme }
+        return isSystemDark ? darkTheme : lightTheme
+    }
 
     init() {}
 
@@ -393,7 +542,15 @@ struct AppSettings: Codable {
             foreignDisplayMode = .bilingual
         }
 
-        classicalCentered = try c.decodeIfPresent(Bool.self, forKey: .classicalCentered) ?? false
+        let decodedCentered = try c.decodeIfPresent(Bool.self, forKey: .classicalCentered) ?? false
+        classicalLayoutMode = try c.decodeIfPresent(ClassicalLayoutMode.self, forKey: .classicalLayoutMode)
+            ?? (decodedCentered ? .centered : .left)
+        classicalCentered = (classicalLayoutMode == .centered)
+        minimalMode = try c.decodeIfPresent(Bool.self, forKey: .minimalMode) ?? false
+        seasonalSelection = try c.decodeIfPresent(Bool.self, forKey: .seasonalSelection) ?? true
+        followSystemAppearance = try c.decodeIfPresent(Bool.self, forKey: .followSystemAppearance) ?? false
+        lightTheme = try c.decodeIfPresent(VisualTheme.self, forKey: .lightTheme) ?? .frostedGlass
+        darkTheme = try c.decodeIfPresent(VisualTheme.self, forKey: .darkTheme) ?? .nightInk
         longPoemMode = try c.decodeIfPresent(LongPoemMode.self, forKey: .longPoemMode) ?? .scroll
         enableFadeTransition = try c.decodeIfPresent(Bool.self, forKey: .enableFadeTransition) ?? true
         pauseOnHoverOrScroll = try c.decodeIfPresent(Bool.self, forKey: .pauseOnHoverOrScroll) ?? true

@@ -55,6 +55,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     private let scrollView = NSScrollView()
     private let bodyView = OutlinedTextView()
     private let expandButton = NSButton()
+    private let minimalFooterView = OutlinedTextView()
+    private let verticalView = VerticalPoemView()
 
     private let hoverCapsule = NSVisualEffectView()
     private let prevButton = NSButton()
@@ -188,6 +190,12 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         expandButton.isHidden = true
         contentStack.addSubview(expandButton)
 
+        minimalFooterView.isHidden = true
+        contentStack.addSubview(minimalFooterView)
+
+        verticalView.isHidden = true
+        contentStack.addSubview(verticalView)
+
         setupHoverCapsule()
     }
 
@@ -286,6 +294,14 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         !expandButton.isHidden
     }
 
+    var isVerticalLayoutActive: Bool {
+        !verticalView.isHidden
+    }
+
+    var isMinimalLayoutActive: Bool {
+        currentSettings.minimalMode
+    }
+
     var currentScrollY: CGFloat {
         scrollView.contentView.bounds.origin.y
     }
@@ -323,10 +339,146 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         currentSettings = settings
         currentPinNote = pinNote
 
-        let palette = PoemAttributedBuilder.palette(for: settings)
-        let padding: CGFloat = (settings.visualTheme == .transparent) ? 16 : 24
+        let isSystemDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let activeTheme = settings.resolvedTheme(isSystemDark: isSystemDark)
+        let palette = PoemAttributedBuilder.palette(for: settings, isSystemDark: isSystemDark)
+        let padding: CGFloat = (activeTheme == .transparent) ? 16 : 24
         let screenFrame = (screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let maxColumnWidth = max(200, screenFrame.width - 32 - padding * 2)
+
+        glassBackground.isHidden = (activeTheme != .frostedGlass)
+        let solidThemes: [VisualTheme] = [.warmPaper, .moonWhite, .celadon, .nightInk]
+        paperBackground.isHidden = !solidThemes.contains(activeTheme)
+        if solidThemes.contains(activeTheme) {
+            let bgColor: NSColor
+            let borderColor: NSColor
+            switch activeTheme {
+            case .warmPaper:
+                bgColor = NSColor(srgbRed: 247/255.0, green: 243/255.0, blue: 233/255.0, alpha: 0.92)
+                borderColor = NSColor(srgbRed: 216/255.0, green: 207/255.0, blue: 190/255.0, alpha: 0.78)
+            case .moonWhite:
+                bgColor = NSColor(srgbRed: 238/255.0, green: 242/255.0, blue: 242/255.0, alpha: 0.93)
+                borderColor = NSColor(srgbRed: 210/255.0, green: 220/255.0, blue: 220/255.0, alpha: 0.85)
+            case .celadon:
+                bgColor = NSColor(srgbRed: 220/255.0, green: 232/255.0, blue: 227/255.0, alpha: 0.93)
+                borderColor = NSColor(srgbRed: 191/255.0, green: 211/255.0, blue: 203/255.0, alpha: 0.85)
+            case .nightInk:
+                bgColor = NSColor(srgbRed: 34/255.0, green: 38/255.0, blue: 39/255.0, alpha: 0.93)
+                borderColor = NSColor(srgbRed: 56/255.0, green: 62/255.0, blue: 64/255.0, alpha: 0.88)
+            default:
+                bgColor = .clear
+                borderColor = .clear
+            }
+            paperBackground.layer?.backgroundColor = bgColor.cgColor
+            paperBackground.layer?.borderColor = borderColor.cgColor
+        }
+        hasShadow = (activeTheme != .transparent)
+
+        sealBadge.isHidden = (poem == nil)
+        sealBadge.character = poem?.sealCharacter ?? "诗"
+        sealBadge.sealColor = palette.sealBackgroundColor
+        sealBadge.showsDropShadow = palette.sealDropShadow
+
+        // Mode A: Native CoreText Traditional Vertical Layout (only when eligible & fits comfortably on screen)
+        if let poem, poem.shouldUseVerticalLayout(settings: settings) {
+            verticalView.update(poem: poem, isFavorite: isFavorite, settings: settings, palette: palette, minimalMode: settings.minimalMode)
+            let vSize = verticalView.contentSize
+            let maxVertW = min(580.0, screenFrame.width * 0.52)
+            let maxVertH = screenFrame.height * 0.72
+            if vSize.width + padding * 2 <= maxVertW && vSize.height + padding * 2 <= maxVertH {
+                eyebrowView.customAccessibilityLabel = localized("片刻 · 诗")
+                eyebrowView.update(
+                    attributedString: PoemAttributedBuilder.buildEyebrow(palette: palette, subtitle: pinNote),
+                    width: max(120, vSize.width),
+                    palette: palette
+                )
+                let showEyebrow = !settings.minimalMode
+                let eyebrowRowH = showEyebrow ? max(17, eyebrowView.contentHeight) : 0
+                let eyebrowGap: CGFloat = showEyebrow ? 12 : 0
+                let contentW = max(vSize.width, showEyebrow ? 150 : 0)
+                let windowWidth = contentW + padding * 2
+                let totalHeight = padding + eyebrowRowH + eyebrowGap + vSize.height + padding
+
+                let clampedRight = min(CGFloat(settings.right), max(0, screenFrame.width - windowWidth - 16))
+                let originX = max(screenFrame.minX + 16, screenFrame.maxX - clampedRight - windowWidth)
+                let minTop = max(0, CGFloat(settings.top))
+                let maxTop = max(0, screenFrame.height - totalHeight - 16)
+                let effectiveTop = min(minTop, maxTop)
+                let originY = screenFrame.maxY - effectiveTop - totalHeight
+
+                setFrame(NSRect(x: originX, y: originY, width: windowWidth, height: totalHeight), display: false)
+                let bounds = NSRect(x: 0, y: 0, width: windowWidth, height: totalHeight)
+                rootContainer.frame = bounds
+                glassBackground.frame = bounds
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                glassScrimLayer.frame = bounds
+                CATransaction.commit()
+                paperBackground.frame = bounds
+                dragOverlay.frame = bounds
+                contentStack.frame = bounds
+
+                if isUnlocked {
+                    dragLabel.sizeToFit()
+                    dragLabel.frame = NSRect(x: 12, y: totalHeight - 22, width: dragLabel.bounds.width + 8, height: 16)
+                }
+
+                eyebrowView.isHidden = !showEyebrow
+                headerView.isHidden = true
+                dividerView.isHidden = true
+                scrollContainer.isHidden = true
+                scrollContainer.scrollFadeActive = false
+                expandButton.isHidden = true
+                minimalFooterView.isHidden = true
+                verticalView.isHidden = false
+
+                if showEyebrow {
+                    eyebrowView.frame = NSRect(x: padding, y: totalHeight - padding - eyebrowRowH, width: contentW, height: eyebrowRowH)
+                }
+                let vertX = padding + (contentW - vSize.width) * 0.5
+                verticalView.frame = NSRect(x: vertX, y: padding, width: vSize.width, height: vSize.height)
+                sealBadge.frame = NSRect(
+                    x: vertX + verticalView.sealOriginInView.x,
+                    y: padding + verticalView.sealOriginInView.y,
+                    width: 17,
+                    height: 17
+                )
+
+                hoverCapsule.frame = NSRect(
+                    x: windowWidth - hoverCapsule.bounds.width - max(10, padding - 4),
+                    y: totalHeight - padding - 24,
+                    width: hoverCapsule.bounds.width,
+                    height: 28
+                )
+                prevButton.isEnabled = canGoPrevious
+                prevButton.alphaValue = canGoPrevious ? 1.0 : 0.35
+                favButton.image = NSImage(
+                    systemSymbolName: isFavorite ? "heart.fill" : "heart",
+                    accessibilityDescription: localized("收藏")
+                )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+                updateCapsuleTint(isFavorite: isFavorite)
+                refreshTrackingArea()
+
+                if shouldCrossFade {
+                    contentStack.alphaValue = 0.0
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.35
+                        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                        contentStack.animator().alphaValue = 1.0
+                    }
+                } else {
+                    contentStack.alphaValue = 1.0
+                }
+                if !settings.showHoverControls {
+                    hoverCapsule.alphaValue = 0
+                }
+                return
+            }
+        }
+
+        // Mode B (Minimal Horizontal) / Mode C (Standard Horizontal)
+        verticalView.isHidden = true
+        scrollContainer.isHidden = false
 
         let rawColumnWidth: CGFloat
         if let poem {
@@ -337,15 +489,13 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         let columnWidth = min(maxColumnWidth, rawColumnWidth)
         let windowWidth = columnWidth + padding * 2
 
-        let isClassicalCentered = (poem?.group == .classical && settings.classicalCentered)
+        let isClassicalCentered = poem?.shouldCenterBody(settings: settings) ?? false
+        let isMinimalHorizontal = (poem != nil) && settings.minimalMode
 
-        glassBackground.isHidden = (settings.visualTheme != .frostedGlass)
-        paperBackground.isHidden = (settings.visualTheme != .warmPaper)
-        hasShadow = (settings.visualTheme != .transparent)
-
-        sealBadge.isHidden = (poem == nil)
-        sealBadge.character = poem?.sealCharacter ?? "诗"
-        sealBadge.showsDropShadow = palette.sealDropShadow
+        eyebrowView.isHidden = isMinimalHorizontal
+        headerView.isHidden = isMinimalHorizontal || (poem == nil)
+        dividerView.isHidden = isMinimalHorizontal || (poem == nil)
+        minimalFooterView.isHidden = !isMinimalHorizontal
 
         eyebrowView.customAccessibilityLabel = localized("片刻 · 诗")
         eyebrowView.update(
@@ -356,6 +506,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
         var isTruncatedExcerpt = false
         var totalPoemLines = 0
+        var scrollableBodyAttr: NSAttributedString? = nil
 
         if let poem {
             let fMode = poem.effectiveForeignMode(settings: settings)
@@ -393,6 +544,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
                     palette: palette,
                     centered: isClassicalCentered
                 )
+                scrollableBodyAttr = bodyAttr
                 bodyView.update(attributedString: bodyAttr, width: columnWidth, palette: palette)
             }
         } else {
@@ -409,7 +561,22 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
         dividerView.lineColor = palette.divider
         dividerView.isCentered = isClassicalCentered
-        dividerView.isHidden = (poem == nil)
+        dividerView.isHidden = isMinimalHorizontal || (poem == nil)
+
+        if isMinimalHorizontal, let poem {
+            minimalFooterView.customAccessibilityLabel = localized("标题与作者")
+            minimalFooterView.update(
+                attributedString: PoemAttributedBuilder.buildMinimalFooter(
+                    poem: poem,
+                    isFavorite: isFavorite,
+                    settings: settings,
+                    palette: palette,
+                    centered: isClassicalCentered
+                ),
+                width: max(80, columnWidth - 24),
+                palette: palette
+            )
+        }
 
         if isTruncatedExcerpt {
             expandButton.isHidden = false
@@ -428,21 +595,28 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             expandButton.isHidden = true
         }
 
-        let eyebrowRowH = max(17, eyebrowView.contentHeight)
-        let headerH = poem == nil ? 0 : headerView.contentHeight
-        let dividerH: CGFloat = poem == nil ? 0 : 1
+        let eyebrowRowH = isMinimalHorizontal ? 0 : max(17, eyebrowView.contentHeight)
+        let headerH = (isMinimalHorizontal || poem == nil) ? 0 : headerView.contentHeight
+        let dividerH: CGFloat = (isMinimalHorizontal || poem == nil) ? 0 : 1
         let maxBodyHeight = max(140, floor(screenFrame.height * 0.60))
-        let actualBodyHeight = bodyView.contentHeight
+        var actualBodyHeight = bodyView.contentHeight
         let scrollable = (settings.longPoemMode == .scroll) && (actualBodyHeight > maxBodyHeight)
+        let bodyRenderWidth = scrollable ? max(160, columnWidth - 14) : columnWidth
+        if scrollable, let scrollableBodyAttr {
+            bodyView.update(attributedString: scrollableBodyAttr, width: bodyRenderWidth, palette: palette)
+            actualBodyHeight = bodyView.contentHeight
+        }
         let viewportHeight = (settings.longPoemMode == .excerpt)
             ? actualBodyHeight
             : min(actualBodyHeight, maxBodyHeight)
         let expandRowH: CGFloat = isTruncatedExcerpt ? 24 : 0
         let gapToExpand: CGFloat = isTruncatedExcerpt ? 8 : 0
 
-        let gapEyebrowToHeader: CGFloat = poem == nil ? 12 : 16
-        let gapHeaderToDivider: CGFloat = poem == nil ? 0 : 10
-        let gapDividerToBody: CGFloat = poem == nil ? 0 : 14
+        let gapEyebrowToHeader: CGFloat = isMinimalHorizontal ? 0 : (poem == nil ? 12 : 16)
+        let gapHeaderToDivider: CGFloat = (isMinimalHorizontal || poem == nil) ? 0 : 10
+        let gapDividerToBody: CGFloat = (isMinimalHorizontal || poem == nil) ? 0 : 14
+        let footerRowH: CGFloat = isMinimalHorizontal ? max(17, minimalFooterView.contentHeight) : 0
+        let gapToFooter: CGFloat = isMinimalHorizontal ? 14 : 0
 
         let totalHeight = padding
             + eyebrowRowH
@@ -454,6 +628,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             + viewportHeight
             + gapToExpand
             + expandRowH
+            + gapToFooter
+            + footerRowH
             + padding
 
         let clampedRight = min(CGFloat(settings.right), max(0, screenFrame.width - windowWidth - 16))
@@ -481,15 +657,17 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         }
 
         var cursorY = totalHeight - padding - eyebrowRowH
-        if poem != nil {
-            sealBadge.frame = NSRect(x: padding, y: cursorY + (eyebrowRowH - 17) * 0.5, width: 17, height: 17)
-            eyebrowView.frame = NSRect(x: padding + 24, y: cursorY + (eyebrowRowH - eyebrowView.contentHeight) * 0.5, width: columnWidth - 24, height: eyebrowView.contentHeight)
-        } else {
-            eyebrowView.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: eyebrowView.contentHeight)
+        if !isMinimalHorizontal {
+            if poem != nil {
+                sealBadge.frame = NSRect(x: padding, y: cursorY + (eyebrowRowH - 17) * 0.5, width: 17, height: 17)
+                eyebrowView.frame = NSRect(x: padding + 24, y: cursorY + (eyebrowRowH - eyebrowView.contentHeight) * 0.5, width: columnWidth - 24, height: eyebrowView.contentHeight)
+            } else {
+                eyebrowView.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: eyebrowView.contentHeight)
+            }
         }
 
         cursorY -= gapEyebrowToHeader
-        if poem != nil {
+        if poem != nil && !isMinimalHorizontal {
             cursorY -= headerH
             headerView.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: headerH)
             cursorY -= gapHeaderToDivider
@@ -504,7 +682,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         scrollContainer.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: viewportHeight)
         scrollView.frame = scrollContainer.bounds
         scrollView.hasVerticalScroller = scrollable
-        bodyView.frame = NSRect(x: 0, y: 0, width: columnWidth, height: actualBodyHeight)
+        bodyView.frame = NSRect(x: 0, y: 0, width: bodyRenderWidth, height: actualBodyHeight)
 
         isProgrammaticScroll = true
         if !isNewPoem && isSamePoem && scrollable {
@@ -523,6 +701,19 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             cursorY -= gapToExpand
             cursorY -= expandRowH
             expandButton.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: expandRowH)
+        }
+
+        if isMinimalHorizontal {
+            cursorY -= gapToFooter
+            cursorY -= footerRowH
+            let footerW = columnWidth - 24
+            if isClassicalCentered {
+                minimalFooterView.frame = NSRect(x: padding + 12, y: cursorY + (footerRowH - minimalFooterView.contentHeight) * 0.5, width: footerW, height: minimalFooterView.contentHeight)
+                sealBadge.frame = NSRect(x: padding + columnWidth - 17, y: cursorY + (footerRowH - 17) * 0.5, width: 17, height: 17)
+            } else {
+                minimalFooterView.frame = NSRect(x: padding, y: cursorY + (footerRowH - minimalFooterView.contentHeight) * 0.5, width: footerW, height: minimalFooterView.contentHeight)
+                sealBadge.frame = NSRect(x: padding + columnWidth - 17, y: cursorY + (footerRowH - 17) * 0.5, width: 17, height: 17)
+            }
         }
 
         hoverCapsule.frame = NSRect(

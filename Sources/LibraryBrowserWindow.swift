@@ -556,15 +556,23 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
 
         let s = engine.settings
         let fMode = poem.effectiveForeignMode(settings: s)
-        let locTitle = poem.localizedTitle(readingMode: s.readingMode, foreignMode: fMode)
+        let titleParts = poem.displayTitleParts(readingMode: s.readingMode, foreignMode: fMode)
         let locAuthor = poem.localizedAuthor(readingMode: s.readingMode, foreignMode: fMode)
 
         readerTitleLabel.font = s.importedFont(size: 22) ?? PoemAttributedBuilder.titleFont(style: s.fontStyle, size: 22)
-        readerTitleLabel.stringValue = locTitle
+        readerTitleLabel.stringValue = titleParts.mainTitle
         let readFlag = engine.readKeySet.contains(poem.key) ? localized("已读") : localized("未读")
-        readerMetaLabel.stringValue = poem.era.isEmpty
-            ? "\(locAuthor) · \(poem.group.displayName) · \(readFlag)"
-            : "\(locAuthor) · \(poem.era) · \(poem.group.displayName) · \(readFlag)"
+        var metaParts: [String] = []
+        if let sub = titleParts.subtitle {
+            metaParts.append(sub)
+        }
+        metaParts.append(locAuthor)
+        if !poem.era.isEmpty {
+            metaParts.append(poem.era)
+        }
+        metaParts.append(poem.group.displayName)
+        metaParts.append(readFlag)
+        readerMetaLabel.stringValue = metaParts.joined(separator: " · ")
 
         let palette = PoemAttributedBuilder.Palette(
             primary: .labelColor,
@@ -580,7 +588,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         )
         var readerSettings = s
         readerSettings.fontSize = max(17.0, s.fontSize)
-        let centered = (poem.group == .classical && s.classicalCentered)
+        let centered = poem.shouldCenterBody(settings: s)
         let bodyAttr = PoemAttributedBuilder.buildBody(poem: poem, settings: readerSettings, palette: palette, centered: centered)
         readerTextView.textStorage?.setAttributedString(bodyAttr)
         readerTextView.scrollToBeginningOfDocument(nil)

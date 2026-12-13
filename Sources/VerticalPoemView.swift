@@ -1,0 +1,263 @@
+import AppKit
+import CoreText
+import Foundation
+
+/// Renders eligible 5-char and 7-char classical Chinese poems using CoreText native vertical layout
+/// (right-to-left columns, top-to-bottom glyphs, vertical punctuation forms, and optional dual-pass outline).
+final class VerticalPoemView: NSView {
+    private struct ColumnDescriptor {
+        let attributed: NSAttributedString
+        let strokeAttributed: NSAttributedString?
+        let rect: CGRect
+    }
+
+    private var columns: [ColumnDescriptor] = []
+    private var currentPalette: PoemAttributedBuilder.Palette?
+    private(set) var contentSize: NSSize = .zero
+    private(set) var sealOriginInView: NSPoint = .zero
+    private var favoriteHeartRect: CGRect?
+    private var favoriteHeartColor: NSColor = NSColor(srgbRed: 0.851, green: 0.290, blue: 0.220, alpha: 0.95)
+    private var favoriteHeartFontSize: CGFloat = 11
+    var customAccessibilityLabel: String = ""
+    private var accessibilityFullText: String = ""
+
+    override var isFlipped: Bool { false }
+
+    override var intrinsicContentSize: NSSize {
+        contentSize
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        !accessibilityFullText.isEmpty
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .staticText
+    }
+
+    override func accessibilityLabel() -> String? {
+        customAccessibilityLabel.isEmpty ? nil : customAccessibilityLabel
+    }
+
+    override func accessibilityValue() -> Any? {
+        accessibilityFullText
+    }
+
+    private static let verticalStripChars = CharacterSet(charactersIn: "，。！？、；：（）《》“”‘’「」『』[]【】〔〕,.!?;:·・")
+
+    private static func stripVerticalPunctuation(_ line: String) -> String {
+        let scalars = line.unicodeScalars.filter {
+            !CharacterSet.whitespacesAndNewlines.contains($0) && !verticalStripChars.contains($0)
+        }
+        let cleaned = String(String.UnicodeScalarView(scalars))
+        return cleaned.isEmpty ? line : cleaned
+    }
+
+    private static func compactVerticalTitle(_ raw: String) -> String {
+        let parts = raw.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        return parts.joined(separator: "·")
+    }
+
+    func update(
+        poem: NormalizedPoem,
+        isFavorite: Bool,
+        settings: AppSettings,
+        palette: PoemAttributedBuilder.Palette,
+        minimalMode: Bool
+    ) {
+        currentPalette = palette
+
+        let titleParts = poem.displayTitleParts(readingMode: settings.readingMode)
+        let titleText = Self.compactVerticalTitle(titleParts.mainTitle)
+        let authorText = poem.localizedAuthor(readingMode: settings.readingMode)
+        let metaBase = poem.era.isEmpty ? authorText : "\(poem.era)·\(authorText)"
+        let metaText = minimalMode ? "\(authorText)·\(titleText)" : metaBase
+
+        let rawLines = poem.displayBodyText().replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let lines = rawLines.map { Self.stripVerticalPunctuation($0) }
+
+        let bodySize = CGFloat(settings.fontSize)
+        let titleSize = CGFloat(settings.titleFontSize)
+        let metaSize = CGFloat(max(12.0, settings.fontSize * 0.72))
+
+        let bodyFont = settings.importedFont(size: bodySize) ?? PoemAttributedBuilder.chineseBodyFont(style: settings.fontStyle, size: bodySize)
+        let titleFont = settings.importedFont(size: titleSize) ?? PoemAttributedBuilder.titleFont(style: settings.fontStyle, size: titleSize)
+        let metaFont = settings.importedFont(size: metaSize) ?? PoemAttributedBuilder.chineseBodyFont(style: settings.fontStyle, size: metaSize)
+
+        let maxBodyChars = max(lines.map(\.count).max() ?? 7, 5)
+        let bodyColWidth = ceil(bodySize * 1.35)
+        let titleColWidth = ceil(titleSize * 1.42)
+        let metaColWidth = ceil(metaSize * 1.45)
+        let bodyGap = ceil(bodySize * 0.16)
+        let titleToBodyGap = ceil(bodySize * 0.58)
+        let bodyToMetaGap = ceil(bodySize * 0.52)
+
+        func verticalAttributed(_ text: String, font: NSFont, color: NSColor, strokeWidth: CGFloat? = nil, strokeColor: NSColor? = nil) -> NSAttributedString {
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: color,
+                NSAttributedString.Key(kCTVerticalFormsAttributeName as String): true
+            ]
+            if let strokeWidth, let strokeColor {
+                attrs[.strokeWidth] = strokeWidth
+                attrs[.strokeColor] = strokeColor
+            }
+            return NSAttributedString(string: text, attributes: attrs)
+        }
+
+        func measureVerticalHeight(_ attr: NSAttributedString, columnWidth: CGFloat, fontSize: CGFloat) -> CGFloat {
+            let framesetter = CTFramesetterCreateWithAttributedString(attr)
+            let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+                framesetter,
+                CFRange(location: 0, length: attr.length),
+                [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary,
+                CGSize(width: columnWidth, height: 2000),
+                nil
+            )
+            return max(ceil(suggested.height) + fontSize * 0.50, ceil(CGFloat(attr.length) * fontSize * 1.15))
+        }
+
+        let titleAttr = verticalAttributed(titleText, font: titleFont, color: palette.primary)
+        let titleStroke = palette.useOutline ? verticalAttributed(titleText, font: titleFont, color: .clear, strokeWidth: palette.strokeWidth, strokeColor: palette.edge) : nil
+        let titleH = measureVerticalHeight(titleAttr, columnWidth: titleColWidth, fontSize: titleSize)
+
+        let bodyCols: [(fill: NSAttributedString, stroke: NSAttributedString?, h: CGFloat)] = lines.map { line in
+            let fill = verticalAttributed(line, font: bodyFont, color: palette.primary)
+            let stroke = palette.useOutline ? verticalAttributed(line, font: bodyFont, color: .clear, strokeWidth: palette.strokeWidth, strokeColor: palette.edge) : nil
+            let h = measureVerticalHeight(fill, columnWidth: bodyColWidth, fontSize: bodySize)
+            return (fill, stroke, h)
+        }
+        let maxBodyH = bodyCols.map(\.h).max() ?? ceil(CGFloat(maxBodyChars) * bodySize * 1.16)
+
+        // Keep vertical colophon strictly single-font so CoreText never drops glyphs when favorite heart is shown.
+        let metaAttr = verticalAttributed(metaText, font: metaFont, color: palette.secondary)
+        let metaStroke = palette.useOutline ? verticalAttributed(metaText, font: metaFont, color: .clear, strokeWidth: palette.strokeWidth, strokeColor: palette.edge) : nil
+        let metaH = measureVerticalHeight(metaAttr, columnWidth: metaColWidth, fontSize: metaSize)
+
+        let sealBlockH: CGFloat = isFavorite ? 38.0 : 24.0
+        let totalHeight = max(maxBodyH, titleH, metaH + sealBlockH + 8) + 16
+        let topY = totalHeight - 8
+
+        // Horizontal positions from left to right:
+        // [meta/seal col (leftmost)] --gap-- [line N-1 ... line 0 (right)] --gap-- [title col (rightmost, unless minimal)]
+        var xCursor: CGFloat = 4
+        var built: [ColumnDescriptor] = []
+
+        // Leftmost seal + independent favorite heart + single-font signature column
+        let metaColX = xCursor
+        let sealOffsetY: CGFloat = 4
+        let badgeX = metaColX + max(0, (metaColWidth - 17) * 0.5)
+        sealOriginInView = NSPoint(x: badgeX, y: sealOffsetY)
+        if isFavorite {
+            favoriteHeartRect = CGRect(x: badgeX, y: sealOffsetY + 20, width: 17, height: 14)
+            favoriteHeartFontSize = max(10.5, min(12.5, metaSize * 0.85))
+        } else {
+            favoriteHeartRect = nil
+        }
+        let metaBottomY = isFavorite ? (sealOffsetY + 36) : (sealOffsetY + 23)
+        let metaY = min(topY - metaH, metaBottomY + max(0, (topY - metaBottomY - metaH) * 0.12))
+        built.append(ColumnDescriptor(
+            attributed: metaAttr,
+            strokeAttributed: metaStroke,
+            rect: CGRect(x: metaColX, y: metaY, width: metaColWidth, height: metaH)
+        ))
+        xCursor += metaColWidth + bodyToMetaGap
+
+        // Body columns right-to-left: line[last] at left, line[0] at right
+        for idx in stride(from: bodyCols.count - 1, through: 0, by: -1) {
+            let col = bodyCols[idx]
+            built.append(ColumnDescriptor(
+                attributed: col.fill,
+                strokeAttributed: col.stroke,
+                rect: CGRect(x: xCursor, y: topY - col.h, width: bodyColWidth, height: col.h)
+            ))
+            xCursor += bodyColWidth
+            if idx > 0 {
+                xCursor += bodyGap
+            }
+        }
+
+        if !minimalMode {
+            xCursor += titleToBodyGap
+            built.append(ColumnDescriptor(
+                attributed: titleAttr,
+                strokeAttributed: titleStroke,
+                rect: CGRect(x: xCursor, y: topY - titleH, width: titleColWidth, height: titleH)
+            ))
+            xCursor += titleColWidth
+        }
+        xCursor += 4
+
+        columns = built
+        contentSize = NSSize(width: ceil(xCursor), height: ceil(totalHeight))
+        customAccessibilityLabel = "\(titleText)，\(authorText)"
+        accessibilityFullText = "\(titleText)\n\(metaText)\n" + lines.joined(separator: "\n")
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext, let palette = currentPalette else { return }
+        let frameAttrs = [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary
+
+        for col in columns {
+            let path = CGPath(rect: col.rect, transform: nil)
+            if palette.useOutline, let strokeAttr = col.strokeAttributed {
+                context.saveGState()
+                if palette.shadowAlpha > 0 {
+                    context.setShadow(
+                        offset: CGSize(width: 0, height: -0.5),
+                        blur: palette.shadowBlur,
+                        color: NSColor.black.withAlphaComponent(palette.shadowAlpha).cgColor
+                    )
+                }
+                let setter = CTFramesetterCreateWithAttributedString(strokeAttr)
+                let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: strokeAttr.length), path, frameAttrs)
+                CTFrameDraw(frame, context)
+                context.restoreGState()
+            }
+
+            context.saveGState()
+            let setter = CTFramesetterCreateWithAttributedString(col.attributed)
+            let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: col.attributed.length), path, frameAttrs)
+            CTFrameDraw(frame, context)
+            context.restoreGState()
+        }
+
+        if let heartRect = favoriteHeartRect {
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: favoriteHeartFontSize),
+                .foregroundColor: favoriteHeartColor,
+                .paragraphStyle: para
+            ]
+            if palette.useOutline && palette.shadowAlpha > 0 {
+                let shadow = NSShadow()
+                shadow.shadowOffset = NSSize(width: 0, height: -0.5)
+                shadow.shadowBlurRadius = palette.shadowBlur
+                shadow.shadowColor = NSColor.black.withAlphaComponent(palette.shadowAlpha)
+                attrs[.shadow] = shadow
+            }
+            NSAttributedString(string: "♥", attributes: attrs).draw(in: heartRect)
+        }
+    }
+
+    func verifyAllColumnsVisible() -> Bool {
+        guard !columns.isEmpty else { return false }
+        let frameAttrs = [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary
+        for col in columns {
+            let path = CGPath(rect: col.rect, transform: nil)
+            let setter = CTFramesetterCreateWithAttributedString(col.attributed)
+            let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: col.attributed.length), path, frameAttrs)
+            let visible = CTFrameGetVisibleStringRange(frame)
+            if visible.length != col.attributed.length {
+                return false
+            }
+        }
+        return true
+    }
+}
