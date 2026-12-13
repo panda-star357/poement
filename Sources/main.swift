@@ -26,6 +26,45 @@ private func assertCheck(_ cond: @autoclosure () -> Bool, _ message: String) -> 
 
 private func runSelfTest() -> Int32 {
     setbuf(stdout, nil)
+    final class SelfTestStageBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stage = "init"
+        private var finished = false
+
+        func set(_ value: String) {
+            lock.lock()
+            stage = value
+            lock.unlock()
+        }
+
+        func finish() {
+            lock.lock()
+            finished = true
+            lock.unlock()
+        }
+
+        func activeStageIfTimedOut() -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            return finished ? nil : stage
+        }
+    }
+
+    let stageBox = SelfTestStageBox()
+    func setStage(_ stage: String) {
+        stageBox.set(stage)
+    }
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 45.0) {
+        if let stage = stageBox.activeStageIfTimedOut() {
+            print("SELF-TEST TIMEOUT at stage=\(stage)")
+            _exit(2)
+        }
+    }
+    defer {
+        stageBox.finish()
+    }
+
+    setStage("load-and-width")
     let settings = LibraryStore.loadSettings(seedOnly: true)
     let engine = RotationEngine(settings: settings, persistChanges: false)
     engine.reloadLibraries(advanceIfNeeded: true)
@@ -79,6 +118,7 @@ private func runSelfTest() -> Int32 {
     }
 
     // 1. Custom zero-weight & recommended ratio boundary tests on current loaded pool
+    setStage("weights")
     let presentGroups = Set(pool.map(\.group))
     if presentGroups.contains(.classical) {
         var wSettings = settings
@@ -145,6 +185,7 @@ private func runSelfTest() -> Int32 {
     }
 
     // 2. Phase 1 isolated temp directory tests
+    setStage("isolated-io")
     let fm = FileManager.default
     let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory())
         .appendingPathComponent("piankeshi-selftest-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
@@ -384,6 +425,7 @@ private func runSelfTest() -> Int32 {
     LibraryStore.libraryDirectoryOverride = prevOverride
 
     // 3. Phase 3: Foreign 3 display modes & Long poem excerpt & copyableText
+    setStage("phase3-excerpt")
     if let engPoem = engine.publicPoems.first(where: { $0.parallelLines?.isEmpty == false }) {
         var s = settings
         let pal = PoemAttributedBuilder.palette(for: s)
@@ -420,6 +462,7 @@ private func runSelfTest() -> Int32 {
     engine.clearPin(save: false)
 
     // 4. Phase 4: Search index & single-author filter
+    setStage("phase4-search")
     let searchHit = engine.searchIndex.filter {
         $0.matches("床前明月光", lowercased: "床前明月光") || $0.matches("明月松间照", lowercased: "明月松间照")
     }
@@ -428,6 +471,7 @@ private func runSelfTest() -> Int32 {
     guard assertCheck(liBaiPool.allSatisfy { $0.author == "李白" } && !liBaiPool.isEmpty, "author filter failed") else { return 1 }
 
     // 5. Phase 5: Differentiated Shi vs Ci classification, title parsing & optical alignment
+    setStage("phase5-shi-ci")
     var centeredSettings = settings
     centeredSettings.classicalCentered = true
     centeredSettings.classicalLayoutMode = .centered
@@ -487,6 +531,7 @@ private func runSelfTest() -> Int32 {
     }
 
     // 6. Phase 6 (v1.5 + v1.6): Song Ci stanza splitting, vertical 5/7-char eligibility, seasonal imagery
+    setStage("phase6-ci-split")
     let ciPoems = engine.publicPoems.filter { $0.isCi }
     var splitCiCount = 0
     for cp in ciPoems {
@@ -546,6 +591,7 @@ private func runSelfTest() -> Int32 {
     }
 
     // Regression 1: All vertical-eligible poems across 3 fonts × 2 minimal modes × 2 favorite states (~3,096 combos)
+    setStage("phase6-vertical-matrix")
     let verticalPoems = engine.publicPoems.filter { $0.isVerticalEligible }
     var verticalChecks = 0
     for fs in FontStyle.allCases {
@@ -577,6 +623,7 @@ private func runSelfTest() -> Int32 {
     }
 
     // Regression 2: Seasonal English whole-word boundaries & Chinese compound anti-false-positives
+    setStage("phase6-seasonal")
     let enFalsePos = SeasonalImageryIndex.computeFlags(title: "Test", tags: [], text: "tears train start may", translation: "")
     guard assertCheck(!enFalsePos.contains(.midday) && !enFalsePos.contains(.rain) && !enFalsePos.contains(.lateNight) && !enFalsePos.contains(.spring), "English substring false positive: \(enFalsePos.rawValue)") else {
         return 1

@@ -61,10 +61,6 @@ struct VerticalPoemLayout {
         let metaFont = settings.importedFont(size: metaSize) ?? PoemAttributedBuilder.chineseBodyFont(style: settings.fontStyle, size: metaSize)
 
         let maxBodyChars = max(lines.map(\.count).max() ?? 7, 5)
-        let bodyColWidth = ceil(bodySize * 1.35)
-        let titleColWidth = ceil(titleSize * 1.42)
-        let metaColWidth = ceil(metaSize * 1.45)
-        let bodyGap = ceil(bodySize * 0.16)
         let titleToBodyGap = ceil(bodySize * 0.58)
         let bodyToMetaGap = ceil(bodySize * 0.52)
 
@@ -81,34 +77,42 @@ struct VerticalPoemLayout {
             return NSAttributedString(string: text, attributes: attrs)
         }
 
-        func measureVerticalHeight(_ attr: NSAttributedString, columnWidth: CGFloat, fontSize: CGFloat) -> CGFloat {
-            let framesetter = CTFramesetterCreateWithAttributedString(attr)
-            let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
-                framesetter,
-                CFRange(location: 0, length: attr.length),
-                [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary,
-                CGSize(width: columnWidth, height: 2000),
-                nil
-            )
-            return max(ceil(suggested.height) + fontSize * 0.50, ceil(CGFloat(attr.length) * fontSize * 1.15))
+        func measureVerticalMetrics(_ attr: NSAttributedString, fontSize: CGFloat) -> (height: CGFloat, thickness: CGFloat) {
+            let line = CTLineCreateWithAttributedString(attr)
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            let advance = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+            let height = max(ceil(advance) + fontSize * 0.50, ceil(CGFloat(attr.length) * fontSize * 1.15))
+            let thickness = ceil(ascent + descent + leading)
+            return (height, thickness)
         }
 
         let titleAttr = verticalAttributed(titleText, font: titleFont, color: palette.primary)
         let titleStroke = palette.useOutline ? verticalAttributed(titleText, font: titleFont, color: .clear, strokeWidth: palette.strokeWidth, strokeColor: palette.edge) : nil
-        let titleH = measureVerticalHeight(titleAttr, columnWidth: titleColWidth, fontSize: titleSize)
+        let titleMetrics = measureVerticalMetrics(titleAttr, fontSize: titleSize)
+        let titleH = titleMetrics.height
 
-        let bodyCols: [(fill: NSAttributedString, stroke: NSAttributedString?, h: CGFloat)] = lines.map { line in
+        let bodyCols: [(fill: NSAttributedString, stroke: NSAttributedString?, h: CGFloat, thickness: CGFloat)] = lines.map { line in
             let fill = verticalAttributed(line, font: bodyFont, color: palette.primary)
             let stroke = palette.useOutline ? verticalAttributed(line, font: bodyFont, color: .clear, strokeWidth: palette.strokeWidth, strokeColor: palette.edge) : nil
-            let h = measureVerticalHeight(fill, columnWidth: bodyColWidth, fontSize: bodySize)
-            return (fill, stroke, h)
+            let metrics = measureVerticalMetrics(fill, fontSize: bodySize)
+            return (fill, stroke, metrics.height, metrics.thickness)
         }
         let maxBodyH = bodyCols.map(\.h).max() ?? ceil(CGFloat(maxBodyChars) * bodySize * 1.16)
 
         // Keep vertical colophon strictly single-font so CoreText never drops glyphs when favorite heart is shown.
         let metaAttr = verticalAttributed(metaText, font: metaFont, color: palette.secondary)
         let metaStroke = palette.useOutline ? verticalAttributed(metaText, font: metaFont, color: .clear, strokeWidth: palette.strokeWidth, strokeColor: palette.edge) : nil
-        let metaH = measureVerticalHeight(metaAttr, columnWidth: metaColWidth, fontSize: metaSize)
+        let metaMetrics = measureVerticalMetrics(metaAttr, fontSize: metaSize)
+        let metaH = metaMetrics.height
+
+        let titleColWidth = max(ceil(titleSize * 1.42), titleMetrics.thickness + 2)
+        let maxBodyThickness = bodyCols.map(\.thickness).max() ?? 0
+        let bodyColWidth = max(ceil(bodySize * 1.35), maxBodyThickness + 2)
+        let metaColWidth = max(ceil(metaSize * 1.45), metaMetrics.thickness + 2)
+        let extraBodyW = max(0, bodyColWidth - ceil(bodySize * 1.35))
+        let bodyGap = max(2.0, ceil(bodySize * 0.16) - floor(extraBodyW * 0.5))
 
         let sealBlockH: CGFloat = isFavorite ? 38.0 : 24.0
         let totalHeight = max(maxBodyH, titleH, metaH + sealBlockH + 8) + 16
