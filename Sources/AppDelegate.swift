@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let menu = NSMenu()
     private var isUnlocked = false
     private var lastPreRestoreSnapshotURL: URL?
+    private var updateProgressPanel: UpdateProgressPanel?
 
     private var launchAgentLabel: String {
         Bundle.main.bundleIdentifier ?? "com.piankeshi.desktop"
@@ -429,6 +430,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launchItem.state = hasLaunch ? .on : .off
         menu.addItem(launchItem)
 
+        menu.addItem(.separator())
+
+        let aboutItem = NSMenuItem(title: localized("关于 Poement"), action: #selector(actionShowAbout), keyEquivalent: "")
+        aboutItem.target = self
+        menu.addItem(aboutItem)
+
+        let updateItem = NSMenuItem(title: localized("检查更新…"), action: #selector(actionCheckForUpdates), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
+
+        let guideItem = NSMenuItem(title: localized("安装与更新说明"), action: #selector(actionOpenInstallGuide), keyEquivalent: "")
+        guideItem.target = self
+        menu.addItem(guideItem)
+
+        menu.addItem(.separator())
+
         let quitItem = NSMenuItem(title: localized("退出「片刻 · 诗」"), action: #selector(actionQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -829,6 +846,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 runLaunchctl(["bootstrap", "gui/\(uid)", launchAgentURL.path])
             } catch {
                 NSLog("Poement LaunchAgent error: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    private func openExternalURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              host == "github.com" || host.hasSuffix(".github.com") || host == "objects.githubusercontent.com" else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func actionOpenInstallGuide() {
+        openExternalURL(UpdateChecker.installGuideURL)
+    }
+
+    @objc private func actionShowAbout() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.icon = NSApp.applicationIconImage
+        alert.messageText = "Poement · 片刻 · 诗"
+        alert.informativeText = localized(
+            "版本 %@\nA poem. A moment.\n\n© 2026 Poement Contributors · MIT License\n\nPoement 仅在您主动检查更新时访问 GitHub。",
+            UpdateChecker.currentVersion()
+        )
+        alert.addButton(withTitle: localized("检查更新…"))
+        alert.addButton(withTitle: localized("GitHub 仓库"))
+        alert.addButton(withTitle: localized("关闭"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            actionCheckForUpdates()
+        case .alertSecondButtonReturn:
+            openExternalURL(UpdateChecker.repositoryURL)
+        default:
+            break
+        }
+    }
+
+    @objc private func actionCheckForUpdates() {
+        guard updateProgressPanel == nil else { return }
+        let hud = UpdateProgressPanel()
+        updateProgressPanel = hud
+        hud.present()
+        let started = Date()
+        UpdateChecker.fetchLatest { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let finish = { [weak self] in
+                    guard let self else { return }
+                    hud.dismiss()
+                    self.updateProgressPanel = nil
+                    self.presentUpdateResult(result)
+                }
+                let elapsed = Date().timeIntervalSince(started)
+                if elapsed < 0.55 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (0.55 - elapsed), execute: finish)
+                } else {
+                    finish()
+                }
+            }
+        }
+    }
+
+    private func presentUpdateResult(_ result: Result<UpdateRelease, Error>) {
+        switch result {
+        case .failure(let error):
+            showWarningAlert(title: localized("检查更新失败"), message: error.localizedDescription)
+        case .success(let release):
+            let current = UpdateChecker.currentVersion()
+            guard UpdateChecker.isNewer(release.version, than: current) else {
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                alert.messageText = localized("已是最新版本")
+                alert.informativeText = localized("当前版本 %@ 已是最新版本。\n\nPoement 仅在您主动检查时访问 GitHub。", current)
+                alert.addButton(withTitle: localized("好"))
+                alert.runModal()
+                return
+            }
+
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = localized("发现新版本 %@", release.version)
+            var info = localized("当前版本 %@，最新版本 %@。", current, release.version)
+            let notes = UpdateChecker.plainTextNotes(release.notes)
+            if !notes.isEmpty {
+                info += "\n\n" + notes
+            }
+            info += "\n\n" + localized("下载完成后，打开 DMG 并将 Poement 拖入「应用程序」。")
+            alert.informativeText = info
+
+            let download = release.downloadURL
+            if download != nil {
+                alert.addButton(withTitle: localized("下载 DMG"))
+                alert.addButton(withTitle: localized("查看发布页"))
+                alert.addButton(withTitle: localized("稍后"))
+            } else {
+                alert.addButton(withTitle: localized("查看发布页"))
+                alert.addButton(withTitle: localized("稍后"))
+            }
+
+            let response = alert.runModal()
+            if let download, response == .alertFirstButtonReturn {
+                openExternalURL(download)
+            } else if (download == nil && response == .alertFirstButtonReturn) || (download != nil && response == .alertSecondButtonReturn) {
+                openExternalURL(release.htmlURL)
             }
         }
     }

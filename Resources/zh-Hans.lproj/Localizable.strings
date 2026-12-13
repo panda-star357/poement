@@ -176,3 +176,26 @@
 "仅供 Poement 使用，支持 TTF、OTF、TTC 和 OTC。" = "仅供 Poement 使用，支持 TTF、OTF、TTC 和 OTC。";
 "字体导入失败" = "字体导入失败";
 "无法读取字体，请选择有效的 TTF、OTF、TTC 或 OTC 文件。" = "无法读取字体，请选择有效的 TTF、OTF、TTC 或 OTC 文件。";
+
+"检查更新…" = "检查更新…";
+"关于 Poement" = "关于 Poement";
+"安装与更新说明" = "安装与更新说明";
+"正在检查更新…" = "正在检查更新…";
+"版本 %@" = "版本 %@";
+"版本 %@\nA poem. A moment.\n\n© 2026 Poement Contributors · MIT License\n\nPoement 仅在您主动检查更新时访问 GitHub。" = "版本 %@\nA poem. A moment.\n\n© 2026 Poement Contributors · MIT License\n\nPoement 仅在您主动检查更新时访问 GitHub。";
+"GitHub 仓库" = "GitHub 仓库";
+"好" = "好";
+"已是最新版本" = "已是最新版本";
+"当前版本 %@ 已是最新版本。\n\nPoement 仅在您主动检查时访问 GitHub。" = "当前版本 %@ 已是最新版本。\n\nPoement 仅在您主动检查时访问 GitHub。";
+"发现新版本 %@" = "发现新版本 %@";
+"当前版本 %@，最新版本 %@。" = "当前版本 %@，最新版本 %@。";
+"下载完成后，打开 DMG 并将 Poement 拖入「应用程序」。" = "下载完成后，打开 DMG 并将 Poement 拖入「应用程序」。";
+"下载 DMG" = "下载 DMG";
+"查看发布页" = "查看发布页";
+"稍后" = "稍后";
+"检查更新失败" = "检查更新失败";
+"网络连接失败：%@" = "网络连接失败：%@";
+"GitHub 返回了异常状态（HTTP %@）。" = "GitHub 返回了异常状态（HTTP %@）。";
+"GitHub 上暂时没有可用的发布版本。" = "GitHub 上暂时没有可用的发布版本。";
+"无法解析 GitHub 的版本信息。" = "无法解析 GitHub 的版本信息。";
+"发布地址无效。" = "发布地址无效。";

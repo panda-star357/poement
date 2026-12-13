@@ -2,18 +2,23 @@
 
 A quiet, offline poetry reader for your Mac desktop. Built with Swift and AppKit. Choose English or Simplified Chinese in System Settings → General → Language & Region → Applications. The interface language does not change the poems or translations.
 
+**Download:** [DMG](https://github.com/panda-star357/poement/releases/latest/download/Poement-macos-universal.dmg) · [Homebrew](#方式二homebrew) · [Bilingual install guide](docs/INSTALL.md)
+
 **界面语言**可在「系统设置 → 通用 → 语言与地区 → 应用程序」为 Poement 单独选择简体中文或英语，重新打开应用生效。诗歌原文和译文设置独立保留。
 
 原名 PianKeShi。为兼容旧版，继续使用原数据目录和应用标识。升级时请先退出旧版，原先开启登录启动的用户请先在旧版关闭，再在新版重新开启。
 
 一款安静、轻量的 **macOS 原生桌面读诗应用**（Swift / AppKit）。
 
-无联网请求、无账号登录、无遥测、无第三方运行依赖。内置 **2,448 首公版诗词**，直接贴在桌面壁纸上随时间轮播，陪你在工作间隙读一首诗。
+除用户主动点击「检查更新…」外，无联网请求、无账号登录、无遥测、无第三方运行依赖。内置 **2,448 首公版诗词**，直接贴在桌面壁纸上随时间轮播，陪你在工作间隙读一首诗。
 
 ---
 
 ## 特性亮点
 
+- **原生 macOS 安装体验**：DMG 拖拽安装窗口，中英双语提示、宣纸纹理、印章与水墨山峦；Homebrew Cask 一键安装。
+- **应用内检查更新**：菜单栏印章 →「检查更新…」，只在主动点击时读取 GitHub 最新正式版本，可直达 DMG 或发布页。
+- **原生 macOS 图标**：按系统图标网格重制「山静诗长」图标，去除灰边与暗色光晕，在 Dock、启动台与 Finder 中与系统应用保持一致。
 - **纯原生 Swift / AppKit**：无需 Electron、Node.js 或 Übersicht，单文件原生编译，常驻内存轻量。
 - **内置 2,448 首公版诗库**（首次启动自动初始化到本地目录，断网可用）：
   - **古典中文诗词（1,688 首）**：唐诗三百首、宋词三百首，以及秦观、苏轼、贺铸、周邦彦、姜夔、黄庭坚宋词六大家专选。
@@ -41,17 +46,39 @@ A quiet, offline poetry reader for your Mac desktop. Built with Swift and AppKit
 
 ---
 
-## 快速开始
+## 安装
 
-### 方式一：下载预编译版本（Releases）
+### 方式一：DMG 拖拽安装（推荐）
 
-1. [下载通用安装包](https://github.com/panda-star357/poement/releases/latest/download/Poement-macos-universal.pkg)，退出正在运行的旧版，双击打开，按安装器提示操作。
-2. 在「应用程序」里打开 Poement，点击菜单栏的印章。长诗默认直接滚动，也可选节选后展开。
-3. 如需手动安装，可在 [Releases](https://github.com/panda-star357/poement/releases/latest) 下载 ZIP，解压后把 Poement.app 拖入「应用程序」。
+1. [下载通用 DMG](https://github.com/panda-star357/poement/releases/latest/download/Poement-macos-universal.dmg)。
+2. 双击打开磁盘映像，把 **Poement** 拖到右侧的 **Applications（应用程序）** 文件夹。
+3. 弹出磁盘映像，从「启动台」或「应用程序」打开 Poement。
 
-应用使用本地临时签名，安装包没有 Developer ID 签名，未经 Apple 公证。若系统无法验证开发者，请核对下载来源与同版 SHA256SUMS.txt，确认信任后参阅 [Apple 的打开说明](https://support.apple.com/zh-cn/102445)。
+![Poement DMG 安装窗口](docs/images/dmg-window.png)
 
-Double-click the universal PKG, follow Installer, then open Poement from Applications. The installer is unsigned and not notarized. A ZIP is also available.
+完整的简体中文 / English 图文说明（含首次打开、PKG、ZIP、卸载与更新）见 **[docs/INSTALL.md](docs/INSTALL.md)**。
+
+### 方式二：Homebrew
+
+```bash
+brew install --cask panda-star357/tap/poement
+```
+
+```bash
+brew upgrade --cask poement     # 更新
+brew uninstall --cask poement   # 卸载
+```
+
+Homebrew 安装的同样是未公证版本。若首次打开被系统拦截，请按 [首次打开说明](docs/INSTALL.md#首次打开未公证说明) 处理。
+
+### 方式三：PKG 或 ZIP
+
+- **PKG**：[下载 `Poement-macos-universal.pkg`](https://github.com/panda-star357/poement/releases/latest/download/Poement-macos-universal.pkg)，双击后按安装器提示操作。
+- **ZIP**：[下载 `Poement-macos-universal.zip`](https://github.com/panda-star357/poement/releases/latest/download/Poement-macos-universal.zip)，解压后把 `Poement.app` 拖入「应用程序」。
+
+应用使用本地临时签名，安装包没有 Developer ID 签名，未经 Apple 公证。若系统无法验证开发者，请核对下载来源与同版 `SHA256SUMS.txt`，确认信任后参阅 [Apple 的打开说明](https://support.apple.com/zh-cn/102445)。
+
+The DMG, PKG and ZIP are ad-hoc signed and not notarized. Verify `SHA256SUMS.txt` and use Apple's open-anyway flow if needed.
 
 #### 导入字体 / Import fonts
 
@@ -59,7 +86,7 @@ Double-click the universal PKG, follow Installer, then open Poement from Applica
 
 Choose **Appearance & Layout → Typeface → Import Font…**. Fonts are copied locally for Poement only. Select a built-in typeface to switch back.
 
-### 方式二：从源码一键编译
+### 方式四：从源码一键编译
 
 ```bash
 git clone https://github.com/panda-star357/poement.git
@@ -75,11 +102,24 @@ open build/Poement.app
 其他构建选项：
 
 ```bash
-./build.sh --install             # 编译并安装到 /Applications/Poement.app
-./build.sh --universal           # 构建 arm64 + x86_64 通用二进制
-./build.sh --universal --pkg     # 生成双击安装包
-./build.sh --universal --zip     # 构建通用二进制并打包 build/Poement-macos-universal.zip
+./build.sh --install                 # 编译并安装到 /Applications/Poement.app
+./build.sh --universal               # 构建 arm64 + x86_64 通用二进制
+./build.sh --universal --dmg         # 生成带拖拽安装界面的 DMG
+./build.sh --universal --pkg         # 生成双击安装包
+./build.sh --universal --zip         # 构建通用二进制并打包 ZIP
 ```
+
+---
+
+## 检查更新
+
+点击菜单栏的红色印章，选择「检查更新…」。Poement 会向 GitHub 读取最新正式版本，并显示：
+
+- 有新版本：直接下载 DMG，或打开发布页查看更新内容。
+- 已是最新：显示当前版本号。
+- 网络失败：显示错误信息，不影响本地读诗。
+
+该操作是唯一会访问网络的路径；Poement 不会在后台自动检查，也不会上传诗库、收藏或使用数据。
 
 ---
 
@@ -107,7 +147,7 @@ open build/Poement.app
 
 ## 内置自测
 
-项目二进制自带两个非侵入测试模式，配合 `--library-dir` 可在不触碰本机用户数据的情况下运行验证：
+项目二进制自带非侵入测试模式，配合 `--library-dir` 可在不触碰本机用户数据的情况下运行验证：
 
 ```bash
 # 校验诗库 schema、逐行对照一致性、列宽计算、历史回退及 5,000 次均衡抽选分布
@@ -115,6 +155,9 @@ open build/Poement.app
 
 # 在图形会话中实测三种视觉主题与字体渲染像素及内存占用（RSS）
 ./build/Poement.app/Contents/MacOS/Poement --smoke-test --library-dir ./data
+
+# 只读检查 GitHub 最新版本：0 = 已是最新，2 = 有新版本，1 = 检查失败
+./build/Poement.app/Contents/MacOS/Poement --check-update
 ```
 
 ---
@@ -123,22 +166,41 @@ open build/Poement.app
 
 ```text
 .
-├── Sources/                     # Swift / AppKit 源码（7 个文件，零第三方依赖）
-│   ├── main.swift               # 入口与 --self-test / --smoke-test
-│   ├── AppDelegate.swift        # 菜单栏控制与 LaunchAgent 开机自启
+├── Sources/                     # Swift / AppKit 源码（13 个文件，零第三方依赖）
+│   ├── main.swift               # 入口与 --self-test / --smoke-test / --check-update
+│   ├── AppDelegate.swift        # 菜单栏控制、开机自启、关于与检查更新
 │   ├── DesktopPoemWindow.swift  # 桌面层级透明/磨砂/宣纸窗口与悬停胶囊
 │   ├── OutlinedTextView.swift   # 双层描边文字视图、印章徽标与排版构建
 │   ├── RotationEngine.swift     # 均衡抽选引擎、历史栈与目录变更监听
 │   ├── Models.swift             # 诗库校验、首次启动初始化与配置持久化
-│   └── AddPoemPanel.swift       # 添加私人诗歌面板
+│   ├── AddPoemPanel.swift       # 添加私人诗歌面板
+│   ├── FullPoemReaderPanel.swift# 长诗全文阅读面板
+│   ├── LibraryBrowserWindow.swift # 诗库浏览、搜索与作者视图
+│   ├── ImportedFonts.swift      # 自定义字体导入与应用
+│   ├── Localization.swift       # 中英界面本地化入口
+│   ├── UpdateChecker.swift      # GitHub Releases 版本检查与语义化比较
+│   └── UpdatePanel.swift        # 检查更新时的轻量浮动提示
 ├── Resources/
-│   └── Info.plist               # 应用 Bundle 元信息
+│   ├── Info.plist               # 应用 Bundle 元信息
+│   ├── AppIcon.icns             # 原生 macOS 图标
+│   ├── AppIcon-1024.png         # 干净版 1024 px 图标
+│   ├── AppIcon-source.png       # 原始图标素材（用于重新生成）
+│   ├── dmg-background.png       # DMG 双击安装背景（1320×840）
+│   ├── en.lproj/                # 英文界面
+│   └── zh-Hans.lproj/           # 简体中文界面
 ├── data/
 │   ├── public-poems.json        # 2,448 首公版基础诗库
 │   └── my-poems.example.json    # 私人诗库结构示例
 ├── docs/
+│   ├── INSTALL.md               # 中英双语安装与更新图文说明
+│   ├── images/dmg-window.png    # DMG 安装窗口截图
 │   ├── 外国诗歌目录.md          # 300 首外国诗目录与来源锚点
 │   └── 诗歌目录.md              # 公版近现代诗扩充目录
+├── scripts/
+│   ├── build-dmg.sh             # DMG 布局、签名与完整性验证
+│   ├── make-dmg-background.swift# 生成宣纸/水墨风格 DMG 背景
+│   ├── rebuild-app-icon.swift   # 去除图标暗色光晕并重建原生网格
+│   └── make-app-icon.sh         # 生成 AppIcon.icns
 ├── .github/workflows/build.yml  # GitHub Actions 自动编译、自测与发版
 ├── build.sh                     # 一键编译、复制图标、签名与打包脚本
 ├── LICENSE                      # MIT License

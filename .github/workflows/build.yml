@@ -20,8 +20,8 @@ jobs:
 
       - name: Build Universal macOS App
         run: |
-          chmod +x build.sh
-          ./build.sh --universal --zip --pkg
+          chmod +x build.sh scripts/build-dmg.sh
+          ./build.sh --universal --zip --pkg --dmg
 
       - name: Run Self-Test (Clean Public Library)
         run: |
@@ -38,13 +38,35 @@ jobs:
           grep -qw x86_64 <<< "$archs"
           diff -r Poement.app "$app"
           test -z "$(find "$app" \( -name my-poems.json -o -name settings.json -o -name favorites.json -o -name reading-state.json -o -iname '*.tt[fc]' -o -iname '*.ot[fc]' \))"
-          shasum -a 256 Poement-macos-universal.{pkg,zip} > SHA256SUMS.txt
+
+      - name: Verify DMG payload
+        run: |
+          cd build
+          hdiutil verify Poement-macos-universal.dmg
+          mount_point="$RUNNER_TEMP/poement-dmg"
+          mkdir -p "$mount_point"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount_point" Poement-macos-universal.dmg
+          codesign --verify --deep --strict "$mount_point/Poement.app"
+          test -L "$mount_point/Applications"
+          test -f "$mount_point/.background/background.png"
+          test -z "$(find "$mount_point" -maxdepth 1 -name '*.textClipping')"
+          archs="$(lipo -archs "$mount_point/Poement.app/Contents/MacOS/Poement")"
+          grep -qw arm64 <<< "$archs"
+          grep -qw x86_64 <<< "$archs"
+          hdiutil detach "$mount_point"
+
+      - name: Checksums
+        run: |
+          cd build
+          shasum -a 256 Poement-macos-universal.{dmg,pkg,zip} > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Poement-macos-universal
           path: |
+            build/Poement-macos-universal.dmg
             build/Poement-macos-universal.pkg
             build/Poement-macos-universal.zip
             build/SHA256SUMS.txt
@@ -54,16 +76,23 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            build/Poement-macos-universal.dmg
             build/Poement-macos-universal.pkg
             build/Poement-macos-universal.zip
             build/SHA256SUMS.txt
           fail_on_unmatched_files: true
           body: |
             **macOS 14+ · Apple Silicon & Intel**
-            双击 PKG 安装，然后从「应用程序」打开 Poement。ZIP 可手动安装。升级前请退出旧版。
-            菜单栏印章 → 外观与排版 → 字体风格 → 导入字体…，支持 TTF、OTF、TTC、OTC。
-            采用「山静诗长」图标，支持诗库搜索、长诗滚动或展开、阅读暂停、私人诗库备份与恢复。
+            推荐：下载 DMG，打开后把 Poement 拖入「应用程序」。
+            也可双击 PKG 安装，或解压 ZIP 手动安装。升级前请退出旧版。
+            Homebrew：`brew install --cask panda-star357/tap/poement`
+            菜单栏印章 →「检查更新…」可查看新版本；这是应用唯一的联网路径。
+            本次更新：DMG 拖拽安装盘、中英双语安装说明、Homebrew Cask、应用内检查更新，以及按 macOS 原生网格重制的无灰边图标。
 
-            Double-click the PKG and open Poement from Applications. To import a font, choose Appearance & Layout → Typeface → Import Font….
+            Recommended: open the DMG and drag Poement into Applications.
+            Homebrew: `brew install --cask panda-star357/tap/poement`
+            Use the menu bar seal → Check for Updates… to check for new versions.
+            This release adds the DMG installer, bilingual install guide, Homebrew cask, in-app update check, and a native-grid app icon without the gray halo.
+
             安装包未签名，应用仅临时签名，未经 Apple 公证。请核对 SHA256SUMS.txt。
             Unsigned installer, ad-hoc signed app, no Apple notarization. [Apple guidance](https://support.apple.com/102445).

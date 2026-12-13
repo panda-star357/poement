@@ -9,11 +9,12 @@ CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RES_DIR="$CONTENTS_DIR/Resources"
 DEFAULT_LIB_DIR="$RES_DIR/DefaultLibrary"
-MAKE_PKG=0
 
 UNIVERSAL=0
 INSTALL_APP=0
 MAKE_ZIP=0
+MAKE_PKG=0
+MAKE_DMG=0
 MIN_MACOS="${MIN_MACOS:-14.0}"
 
 for arg in "$@"; do
@@ -22,6 +23,7 @@ for arg in "$@"; do
         --install) INSTALL_APP=1 ;;
         --pkg) MAKE_PKG=1 ;;
         --zip) MAKE_ZIP=1 ;;
+        --dmg) MAKE_DMG=1 ;;
         -h|--help)
             cat <<'USAGE'
 Usage: ./build.sh [options]
@@ -31,6 +33,7 @@ Options:
   --install     Copy the built Poement.app into /Applications
   --pkg         Build a double-click macOS installer in build/
   --zip         Create a distributable zip archive in build/
+  --dmg         Build a styled drag-to-Applications disk image in build/
   -h, --help    Show this help message
 USAGE
             exit 0
@@ -107,6 +110,12 @@ if [[ "$MAKE_PKG" -eq 1 ]]; then
     pkgbuild --root "$STAGE/root" --component-plist "$STAGE/components.plist" \
         --install-location /Applications --identifier com.piankeshi.desktop.pkg \
         --version "$VERSION" --ownership recommended "$BUILD_DIR/Poement-macos-${ARCH_LABEL}.pkg"
+fi
+
+if [[ "$MAKE_DMG" -eq 1 ]]; then
+    "$ROOT/scripts/build-dmg.sh" \
+        --app "$APP_DIR" \
+        --output "$BUILD_DIR/Poement-macos-${ARCH_LABEL}.dmg"
 fi
 
 if [[ "$INSTALL_APP" -eq 1 ]]; then

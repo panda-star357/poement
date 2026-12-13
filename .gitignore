@@ -24,6 +24,7 @@ data/backups/
 # IDE / editors
 .vscode/
 .idea/
+.serena/
 *.swp
 *.swo
 *.pkg

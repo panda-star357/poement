@@ -51,6 +51,24 @@ private func runSelfTest() -> Int32 {
         return 1
     }
 
+    // Update-checker version ordering (offline)
+    let versionCases: [(candidate: String, current: String, expected: Bool)] = [
+        ("1.4.0", "1.3.1", true),
+        ("v1.4.0", "1.3.9", true),
+        ("1.4.0", "1.4.0", false),
+        ("v1.3.1", "1.4.0", false),
+        ("1.10.0", "1.9.9", true),
+        ("1.4.0", "1.4.0-beta.1", true),
+        ("1.4.0-beta.1", "1.4.0", false),
+        ("2", "1.99.99", true)
+    ]
+    for item in versionCases {
+        guard assertCheck(
+            UpdateChecker.isNewer(item.candidate, than: item.current) == item.expected,
+            "version comparison \(item.candidate) vs \(item.current)"
+        ) else { return 1 }
+    }
+
     // 1. Custom zero-weight & recommended ratio boundary tests on current loaded pool
     let presentGroups = Set(pool.map(\.group))
     if presentGroups.contains(.classical) {
@@ -694,6 +712,48 @@ private func runSmokeTest() -> Int32 {
     return (desktopRssMB > 0 && desktopRssMB < 160 && peakRssMB < 240) ? 0 : 1
 }
 
+private func runUpdateCheck() -> Int32 {
+    let current = UpdateChecker.currentVersion()
+    print("Current: \(current)")
+    let semaphore = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var result: Result<UpdateRelease, Error>?
+    UpdateChecker.fetchLatest { value in
+        lock.lock()
+        result = value
+        lock.unlock()
+        semaphore.signal()
+    }
+    if semaphore.wait(timeout: .now() + 25) == .timedOut {
+        print("UPDATE-CHECK FAIL: timed out")
+        return 1
+    }
+    lock.lock()
+    let finalResult = result
+    lock.unlock()
+    guard let finalResult else {
+        print("UPDATE-CHECK FAIL: no result")
+        return 1
+    }
+    switch finalResult {
+    case .success(let release):
+        print("Latest: \(release.version)")
+        print("Release: \(release.htmlURL.absoluteString)")
+        if let download = release.downloadURL {
+            print("DMG: \(download.absoluteString)")
+        }
+        if UpdateChecker.isNewer(release.version, than: current) {
+            print("UPDATE-AVAILABLE \(release.version)")
+            return 2
+        }
+        print("UP-TO-DATE")
+        return 0
+    case .failure(let error):
+        print("UPDATE-CHECK FAIL: \(error.localizedDescription)")
+        return 1
+    }
+}
+
 if let flagIdx = CommandLine.arguments.firstIndex(of: "--library-dir"),
    flagIdx + 1 < CommandLine.arguments.count {
     LibraryStore.libraryDirectoryOverride = URL(fileURLWithPath: CommandLine.arguments[flagIdx + 1], isDirectory: true)
@@ -705,6 +765,8 @@ if CommandLine.arguments.contains("--self-test") {
     exit(runBenchmark())
 } else if CommandLine.arguments.contains("--smoke-test") {
     exit(runSmokeTest())
+} else if CommandLine.arguments.contains("--check-update") {
+    exit(runUpdateCheck())
 } else {
     let app = NSApplication.shared
     let delegate = AppDelegate()
