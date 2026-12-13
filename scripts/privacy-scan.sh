@@ -16,7 +16,8 @@ fi
 
 # 2. No local home-directory paths in tracked sources, scripts, or docs.
 if git grep -n -E '/Users/[^/]+/' -- \
-    Sources Resources docs scripts build.sh .github README.md README.en.md 2>/dev/null; then
+    Sources Resources docs scripts build.sh .github README.md README.en.md \
+    ':!scripts/privacy-scan.sh' 2>/dev/null; then
     echo "ERROR: local absolute home path found." >&2
     failed=1
 fi
