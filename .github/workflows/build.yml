@@ -91,6 +91,7 @@ jobs:
             菜单栏印章 →「检查更新…」可查看新版本；这是应用唯一的联网路径。
             本次更新：DMG 拖拽安装盘、中英双语安装说明、Homebrew Cask、应用内检查更新，以及按 macOS 原生网格重制的无灰边图标。
             1.4.1 同时收紧了「发现新版本」提示，只保留版本号、下载按钮与稍后入口。
+            [English README](https://github.com/panda-star357/poement/blob/main/README.en.md) · [安装图文说明](https://github.com/panda-star357/poement/blob/main/docs/INSTALL.md)
 
             Recommended: open the DMG and drag Poement into Applications.
             Homebrew 7 requires trusting the third-party tap once:
