@@ -1,0 +1,243 @@
+import AppKit
+import Foundation
+
+final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let metaLabel = NSTextField(labelWithString: "")
+    private let scrollView = NSScrollView()
+    private let textView = NSTextView()
+    private let favButton = NSButton(title: localized("收藏"), target: nil, action: nil)
+    private let copyButton = NSButton(title: localized("复制全文"), target: nil, action: nil)
+    private let authorButton = NSButton(title: localized("查看同作者作品"), target: nil, action: nil)
+    private let closeButton = NSButton(title: localized("关闭"), target: nil, action: nil)
+
+    private var currentPoem: NormalizedPoem?
+    private var currentSettings: AppSettings = AppSettings()
+
+    var onToggleFavorite: ((NormalizedPoem) -> Bool)?
+    var onCopy: ((NormalizedPoem) -> Void)?
+    var onViewAuthor: ((String, String) -> Void)?
+    var onVisibilityChanged: ((Bool) -> Void)?
+
+    init() {
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 640),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        title = localized("片刻 · 诗 · 全文阅读")
+        minSize = NSSize(width: 440, height: 380)
+        isFloatingPanel = true
+        hidesOnDeactivate = false
+        delegate = self
+        center()
+        setupUI()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown {
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            if flags == .command && chars == "w" {
+                close()
+                return true
+            }
+            if event.keyCode == 53 && flags.isEmpty { // Esc
+                close()
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private func setupUI() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 640))
+        contentView = root
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = NSFont(name: "STSongti-SC-Bold", size: 22) ?? NSFont.systemFont(ofSize: 22, weight: .semibold)
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.maximumNumberOfLines = 3
+        root.addSubview(titleLabel)
+
+        metaLabel.translatesAutoresizingMaskIntoConstraints = false
+        metaLabel.font = NSFont.systemFont(ofSize: 13)
+        metaLabel.textColor = .secondaryLabelColor
+        root.addSubview(metaLabel)
+
+        let topRule = NSBox()
+        topRule.translatesAutoresizingMaskIntoConstraints = false
+        topRule.boxType = .separator
+        root.addSubview(topRule)
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        textView.drawsBackground = false
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = true
+        textView.textContainerInset = NSSize(width: 4, height: 12)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.textContainer?.widthTracksTextView = true
+        scrollView.documentView = textView
+        root.addSubview(scrollView)
+
+        let bottomRule = NSBox()
+        bottomRule.translatesAutoresizingMaskIntoConstraints = false
+        bottomRule.boxType = .separator
+        root.addSubview(bottomRule)
+
+        let bar = NSStackView()
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.orientation = .horizontal
+        bar.spacing = 10
+
+        favButton.bezelStyle = .rounded
+        favButton.target = self
+        favButton.action = #selector(actionFav)
+
+        copyButton.bezelStyle = .rounded
+        copyButton.target = self
+        copyButton.action = #selector(actionCopy)
+
+        authorButton.bezelStyle = .rounded
+        authorButton.target = self
+        authorButton.action = #selector(actionAuthor)
+
+        closeButton.bezelStyle = .rounded
+        closeButton.keyEquivalent = "\u{1b}"
+        closeButton.target = self
+        closeButton.action = #selector(actionClose)
+
+        let spacer = NSView()
+        spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        bar.addArrangedSubview(favButton)
+        bar.addArrangedSubview(copyButton)
+        bar.addArrangedSubview(authorButton)
+        bar.addArrangedSubview(spacer)
+        bar.addArrangedSubview(closeButton)
+        root.addSubview(bar)
+
+        NSLayoutConstraint.activate([
+            titleLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 22),
+            titleLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 26),
+            titleLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -26),
+
+            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
+            metaLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            metaLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+
+            topRule.topAnchor.constraint(equalTo: metaLabel.bottomAnchor, constant: 14),
+            topRule.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            topRule.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+
+            scrollView.topAnchor.constraint(equalTo: topRule.bottomAnchor, constant: 6),
+            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            scrollView.bottomAnchor.constraint(equalTo: bottomRule.topAnchor, constant: -10),
+
+            bottomRule.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            bottomRule.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            bottomRule.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -12),
+
+            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            bar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
+        ])
+    }
+
+    func refreshTypography(_ settings: AppSettings, favorite: (NormalizedPoem) -> Bool) {
+        guard isVisible, let poem = currentPoem else { return }
+        let origin = scrollView.contentView.bounds.origin
+        showPoem(poem, isFavorite: favorite(poem), settings: settings, activateApp: false)
+        scrollView.contentView.scroll(to: origin)
+    }
+
+    func showPoem(_ poem: NormalizedPoem, isFavorite: Bool, settings: AppSettings, activateApp: Bool = true) {
+        currentPoem = poem
+        currentSettings = settings
+
+        let fMode = poem.effectiveForeignMode(settings: settings)
+        let locTitle = poem.localizedTitle(readingMode: settings.readingMode, foreignMode: fMode)
+        let locAuthor = poem.localizedAuthor(readingMode: settings.readingMode, foreignMode: fMode)
+
+        title = localized("片刻 · 诗 — 《%@》", String(describing: locTitle))
+        titleLabel.font = settings.importedFont(size: 22) ?? PoemAttributedBuilder.titleFont(style: settings.fontStyle, size: 22)
+        titleLabel.stringValue = locTitle
+        metaLabel.stringValue = poem.era.isEmpty
+            ? "\(locAuthor) · \(poem.group.displayName)"
+            : "\(locAuthor) · \(poem.era) · \(poem.group.displayName)"
+
+        let centered = (poem.group == .classical && settings.classicalCentered)
+        let readerPalette = PoemAttributedBuilder.Palette(
+            primary: .labelColor,
+            secondary: .secondaryLabelColor,
+            parallelEnglish: .secondaryLabelColor,
+            edge: .clear,
+            divider: .separatorColor,
+            useOutline: false,
+            strokeWidth: 0,
+            shadowBlur: 0,
+            shadowAlpha: 0,
+            sealDropShadow: false
+        )
+        var readerSettings = settings
+        readerSettings.fontSize = max(17.0, settings.fontSize)
+        let attr = PoemAttributedBuilder.buildBody(
+            poem: poem,
+            settings: readerSettings,
+            palette: readerPalette,
+            centered: centered
+        )
+        textView.textStorage?.setAttributedString(attr)
+        textView.scrollToBeginningOfDocument(nil)
+
+        favButton.title = isFavorite ? localized("已收藏 ♥") : localized("收藏")
+        copyButton.title = localized("复制全文")
+        authorButton.title = localized("同作者作品（%@）", String(describing: poem.author))
+
+        if activateApp {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        makeKeyAndOrderFront(nil)
+        onVisibilityChanged?(true)
+    }
+
+    func triggerViewAuthorForTesting() {
+        actionAuthor()
+    }
+
+    @objc private func actionFav() {
+        guard let poem = currentPoem, let onToggleFavorite else { return }
+        let newFav = onToggleFavorite(poem)
+        favButton.title = newFav ? localized("已收藏 ♥") : localized("收藏")
+    }
+
+    @objc private func actionCopy() {
+        guard let poem = currentPoem else { return }
+        onCopy?(poem)
+        copyButton.title = localized("已复制 ✓")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.copyButton.title = localized("复制全文")
+        }
+    }
+
+    @objc private func actionAuthor() {
+        guard let poem = currentPoem else { return }
+        onViewAuthor?(poem.author, poem.key)
+    }
+
+    @objc private func actionClose() {
+        close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        onVisibilityChanged?(false)
+    }
+}

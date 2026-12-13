@@ -12,11 +12,22 @@ build/
 # Local personal poetry & runtime state (never commit private poems)
 my-poems.json
 data/my-poems.json
+my-poems-*.json
+data/my-poems-*.json
 settings.json
 favorites.json
+reading-state.json
+data/reading-state.json
+backups/
+data/backups/
 
 # IDE / editors
 .vscode/
 .idea/
 *.swp
 *.swo
+*.pkg
+*.ttf
+*.otf
+*.ttc
+*.otc

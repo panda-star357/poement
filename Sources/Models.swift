@@ -37,6 +37,15 @@ enum PoemGroup: String, CaseIterable {
     case modernChinese = "modern-chinese"
     case foreign
     case privateModern = "private"
+
+    var displayName: String {
+        switch self {
+        case .classical: return localized("古典诗词")
+        case .modernChinese: return localized("近现代公版")
+        case .foreign: return localized("外国诗歌")
+        case .privateModern: return localized("私人现当代")
+        }
+    }
 }
 
 enum VisualTheme: String, Codable, CaseIterable {
@@ -67,6 +76,64 @@ enum FontStyle: String, Codable, CaseIterable {
     }
 }
 
+enum ForeignDisplayMode: String, Codable, CaseIterable {
+    case bilingual
+    case zhOnly
+    case originalOnly
+
+    var displayName: String {
+        switch self {
+        case .bilingual: return localized("逐行双语（中英对照）")
+        case .zhOnly: return localized("仅显示中文译文")
+        case .originalOnly: return localized("仅显示外文原文")
+        }
+    }
+}
+
+enum LongPoemMode: String, Codable, CaseIterable {
+    case excerpt
+    case scroll
+
+    var displayName: String {
+        switch self {
+        case .excerpt: return localized("桌面节选（可展开全文）")
+        case .scroll: return localized("桌面直接滚动")
+        }
+    }
+}
+
+enum CategoryWeightMode: String, Codable, CaseIterable {
+    case equal
+    case recommended
+    case custom
+
+    var displayName: String {
+        switch self {
+        case .equal: return localized("四类均衡（原模式）")
+        case .recommended: return localized("推荐比例（现当代40 · 古典30 · 近代15 · 外国15）")
+        case .custom: return localized("自定义比例")
+        }
+    }
+}
+
+struct CategoryWeights: Codable, Equatable {
+    var classical: Double = 30.0
+    var modernChinese: Double = 15.0
+    var privateModern: Double = 40.0
+    var foreign: Double = 15.0
+
+    func weight(for group: PoemGroup) -> Double {
+        let raw: Double
+        switch group {
+        case .classical: raw = classical
+        case .modernChinese: raw = modernChinese
+        case .privateModern: raw = privateModern
+        case .foreign: raw = foreign
+        }
+        return raw.isFinite ? max(0.0, raw) : 0.0
+    }
+}
+
 enum PoemScope: String, Codable, CaseIterable {
     case all
     case modernAndContemporary
@@ -75,6 +142,11 @@ enum PoemScope: String, Codable, CaseIterable {
     case songCiMasters
     case foreign
     case favorites
+    case author
+
+    static var menuCases: [PoemScope] {
+        [.all, .modernAndContemporary, .privateOnly, .classical, .songCiMasters, .foreign, .favorites]
+    }
 
     var displayName: String {
         switch self {
@@ -85,6 +157,7 @@ enum PoemScope: String, Codable, CaseIterable {
         case .songCiMasters: return localized("宋词六大家（苏/秦/贺/周/姜/黄）")
         case .foreign: return localized("外国诗")
         case .favorites: return localized("仅看收藏")
+        case .author: return localized("仅轮播指定作者")
         }
     }
 }
@@ -129,72 +202,136 @@ struct NormalizedPoem {
         }
     }
 
-    func localizedTitle(readingMode: String) -> String {
+    var nonEmptyLineCount: Int {
+        text.components(separatedBy: CharacterSet.newlines)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .count
+    }
+
+    func effectiveForeignMode(settings: AppSettings) -> ForeignDisplayMode {
+        if settings.readingMode == "original" || !settings.showTranslation {
+            return .originalOnly
+        }
+        return settings.foreignDisplayMode
+    }
+
+    func localizedTitle(readingMode: String, foreignMode: ForeignDisplayMode = .bilingual) -> String {
+        if language != "zh", (readingMode == "original" || foreignMode == .originalOnly) {
+            return title
+        }
         if readingMode != "original", let zh = titleZh?.trimmingCharacters(in: .whitespacesAndNewlines), !zh.isEmpty {
             return zh
         }
         return title
     }
 
-    func localizedAuthor(readingMode: String) -> String {
+    func localizedAuthor(readingMode: String, foreignMode: ForeignDisplayMode = .bilingual) -> String {
+        if language != "zh", (readingMode == "original" || foreignMode == .originalOnly) {
+            return author
+        }
         if readingMode != "original", let zh = authorZh?.trimmingCharacters(in: .whitespacesAndNewlines), !zh.isEmpty {
             return zh
         }
         return author
     }
 
-    func hasReadableContent(readingMode: String, showTranslation: Bool) -> Bool {
-        if readingMode == "original" || !showTranslation {
+    func hasReadableContent(readingMode: String, showTranslation: Bool, foreignMode: ForeignDisplayMode = .bilingual) -> Bool {
+        if language == "zh" || readingMode == "original" || !showTranslation || foreignMode == .originalOnly {
             return true
         }
-        if language == "zh" || language == "en" {
+        if language == "en" {
+            if foreignMode == .zhOnly {
+                return !translation.isEmpty || !text.isEmpty
+            }
             return true
         }
         return !translation.isEmpty
     }
 
-    func effectiveParallelPairs(readingMode: String, showTranslation: Bool) -> [ParallelLine]? {
-        guard readingMode != "original", showTranslation, language == "en",
+    func effectiveParallelPairs(readingMode: String, showTranslation: Bool, foreignMode: ForeignDisplayMode = .bilingual) -> [ParallelLine]? {
+        guard readingMode != "original", showTranslation, foreignMode == .bilingual, language == "en",
               let pairs = parallelLines, !pairs.isEmpty else {
             return nil
         }
         return pairs
     }
 
-    func displayWidth(baseWidth: Double, fontSize: Double, autoWidth: Bool) -> CGFloat {
+    func displayWidth(baseWidth: Double, fontSize: Double, titleFontSize: Double = 20.0, autoWidth: Bool) -> CGFloat {
         guard autoWidth, language == "zh" else {
             return CGFloat(baseWidth)
         }
+        func textUnits(_ s: String) -> Double {
+            var u = 0.0
+            for scalar in s.unicodeScalars {
+                u += scalar.value <= 0x7F ? 0.65 : 1.0
+            }
+            return u
+        }
         let lines = text.components(separatedBy: CharacterSet.newlines)
-        var longest = 0.0
-        for line in lines {
-            var units = 0.0
-            for scalar in line.unicodeScalars {
-                units += scalar.value <= 0x7F ? 0.65 : 1.0
+        let longest = lines.map(textUnits).max() ?? 0.0
+        if group == .classical {
+            let bodyW = ceil(longest * fontSize + fontSize * 1.8)
+            let locTitle = localizedTitle(readingMode: "zh-first")
+            let locAuthor = localizedAuthor(readingMode: "zh-first")
+            let meta = era.isEmpty ? locAuthor : "\(locAuthor) · \(era)"
+            let headerW = ceil(max(textUnits(locTitle) * titleFontSize, textUnits(meta) * fontSize * 0.72) + 28.0)
+            let needed = max(bodyW, headerW)
+            if needed < baseWidth {
+                return CGFloat(max(220.0, min(baseWidth, needed)))
             }
-            if units > longest {
-                longest = units
-            }
+            return CGFloat(min(560.0, needed))
         }
         let computed = ceil(longest * fontSize + fontSize)
         return CGFloat(max(baseWidth, min(560.0, computed)))
     }
 
-    func copyableText(readingMode: String, showTranslation: Bool) -> String {
-        let t = localizedTitle(readingMode: readingMode)
-        let a = localizedAuthor(readingMode: readingMode)
+    func copyableText(readingMode: String, showTranslation: Bool, foreignMode: ForeignDisplayMode = .bilingual) -> String {
+        let t = localizedTitle(readingMode: readingMode, foreignMode: foreignMode)
+        let a = localizedAuthor(readingMode: readingMode, foreignMode: foreignMode)
         let header = era.isEmpty ? "\(t)\n\(a)" : "\(t)\n\(a) · \(era)"
-        if let pairs = effectiveParallelPairs(readingMode: readingMode, showTranslation: showTranslation) {
+        if let pairs = effectiveParallelPairs(readingMode: readingMode, showTranslation: showTranslation, foreignMode: foreignMode) {
             let body = pairs.map { "\($0.zh)\n\($0.en)" }.joined(separator: "\n\n")
             return "\(header)\n\n\(body)"
         }
-        if readingMode != "original", showTranslation, language != "zh", !translation.isEmpty {
-            if language == "en" {
-                return "\(header)\n\n\(translation)\n\n\(text)"
+        if language != "zh", readingMode != "original", showTranslation, foreignMode != .originalOnly, !translation.isEmpty {
+            if foreignMode == .zhOnly || language != "en" {
+                return "\(header)\n\n\(translation)"
             }
-            return "\(header)\n\n\(translation)"
+            return "\(header)\n\n\(translation)\n\n\(text)"
         }
         return "\(header)\n\n\(text)"
+    }
+}
+
+struct SearchEntry {
+    let poem: NormalizedPoem
+    let titleLower: String
+    let titleZhLower: String
+    let authorLower: String
+    let authorZhLower: String
+    let eraLower: String
+    let tagsLower: [String]
+
+    init(poem: NormalizedPoem) {
+        self.poem = poem
+        self.titleLower = poem.title.lowercased()
+        self.titleZhLower = (poem.titleZh ?? "").lowercased()
+        self.authorLower = poem.author.lowercased()
+        self.authorZhLower = (poem.authorZh ?? "").lowercased()
+        self.eraLower = poem.era.lowercased()
+        self.tagsLower = poem.tags.map { $0.lowercased() }
+    }
+
+    func matches(_ query: String, lowercased queryLower: String) -> Bool {
+        if queryLower.isEmpty { return true }
+        return titleLower.contains(queryLower)
+            || titleZhLower.contains(queryLower)
+            || authorLower.contains(queryLower)
+            || authorZhLower.contains(queryLower)
+            || eraLower.contains(queryLower)
+            || tagsLower.contains { $0.contains(queryLower) }
+            || poem.text.range(of: query, options: .caseInsensitive) != nil
+            || (!poem.translation.isEmpty && poem.translation.range(of: query, options: .caseInsensitive) != nil)
     }
 }
 
@@ -202,7 +339,9 @@ struct AppSettings: Codable {
     var intervalMinutes: Double = 5.0
     var paused: Bool = false
     var scope: PoemScope = .all
+    var pinnedAuthor: String? = nil
     var visualTheme: VisualTheme = .transparent
+    var importedFontName: String?
     var fontStyle: FontStyle = .songti
     var right: Double = 48.0
     var top: Double = 120.0
@@ -213,8 +352,16 @@ struct AppSettings: Codable {
     var textColorHex: String = "#fffdf7"
     var showTranslation: Bool = true
     var readingMode: String = "zh-first"
+    var foreignDisplayMode: ForeignDisplayMode = .bilingual
+    var classicalCentered: Bool = false
+    var longPoemMode: LongPoemMode = .scroll
+    var enableFadeTransition: Bool = true
+    var pauseOnHoverOrScroll: Bool = true
     var balanceCategories: Bool = true
     var balanceAuthors: Bool = true
+    var categoryWeightMode: CategoryWeightMode = .equal
+    var categoryWeights: CategoryWeights = CategoryWeights()
+    var useSqrtAuthorWeight: Bool = true
     var showHoverControls: Bool = true
 
     init() {}
@@ -224,7 +371,9 @@ struct AppSettings: Codable {
         intervalMinutes = try c.decodeIfPresent(Double.self, forKey: .intervalMinutes) ?? 5.0
         paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? false
         scope = try c.decodeIfPresent(PoemScope.self, forKey: .scope) ?? .all
+        pinnedAuthor = try c.decodeIfPresent(String.self, forKey: .pinnedAuthor)
         visualTheme = try c.decodeIfPresent(VisualTheme.self, forKey: .visualTheme) ?? .transparent
+        importedFontName = try c.decodeIfPresent(String.self, forKey: .importedFontName)
         fontStyle = try c.decodeIfPresent(FontStyle.self, forKey: .fontStyle) ?? .songti
         right = try c.decodeIfPresent(Double.self, forKey: .right) ?? 48.0
         top = try c.decodeIfPresent(Double.self, forKey: .top) ?? 120.0
@@ -235,8 +384,24 @@ struct AppSettings: Codable {
         textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "#fffdf7"
         showTranslation = try c.decodeIfPresent(Bool.self, forKey: .showTranslation) ?? true
         readingMode = try c.decodeIfPresent(String.self, forKey: .readingMode) ?? "zh-first"
+
+        if let fMode = try c.decodeIfPresent(ForeignDisplayMode.self, forKey: .foreignDisplayMode) {
+            foreignDisplayMode = fMode
+        } else if readingMode == "original" || !showTranslation {
+            foreignDisplayMode = .originalOnly
+        } else {
+            foreignDisplayMode = .bilingual
+        }
+
+        classicalCentered = try c.decodeIfPresent(Bool.self, forKey: .classicalCentered) ?? false
+        longPoemMode = try c.decodeIfPresent(LongPoemMode.self, forKey: .longPoemMode) ?? .scroll
+        enableFadeTransition = try c.decodeIfPresent(Bool.self, forKey: .enableFadeTransition) ?? true
+        pauseOnHoverOrScroll = try c.decodeIfPresent(Bool.self, forKey: .pauseOnHoverOrScroll) ?? true
         balanceCategories = try c.decodeIfPresent(Bool.self, forKey: .balanceCategories) ?? true
         balanceAuthors = try c.decodeIfPresent(Bool.self, forKey: .balanceAuthors) ?? true
+        categoryWeightMode = try c.decodeIfPresent(CategoryWeightMode.self, forKey: .categoryWeightMode) ?? .equal
+        categoryWeights = try c.decodeIfPresent(CategoryWeights.self, forKey: .categoryWeights) ?? CategoryWeights()
+        useSqrtAuthorWeight = try c.decodeIfPresent(Bool.self, forKey: .useSqrtAuthorWeight) ?? true
         showHoverControls = try c.decodeIfPresent(Bool.self, forKey: .showHoverControls) ?? true
     }
 
@@ -253,6 +418,10 @@ struct AppSettings: Codable {
         }
         if !Self.isValidHex(copy.textColorHex) {
             copy.textColorHex = "#fffdf7"
+        }
+        if copy.scope == .author && (copy.pinnedAuthor?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            copy.scope = .all
+            copy.pinnedAuthor = nil
         }
         return copy
     }
@@ -288,12 +457,25 @@ struct FavoritesRecord: Codable {
     var unfavorited: [String] = []
 }
 
+struct ReadingState: Codable {
+    var recentPoemKeys: [String] = []
+    var readPoemKeys: [String] = []
+    var lastDisplayedKey: String? = nil
+    var pinnedPoemKey: String? = nil
+    var pinExpiresAt: Date? = nil
+    var pinUntilManual: Bool = false
+}
+
 enum LibraryError: LocalizedError {
     case invalidArray(String)
     case missingFields(String, Int)
     case duplicateID(String, String)
     case invalidParallelLines(String, Int)
     case parallelMismatch(String, Int)
+    case corruptPrivateFile(String)
+    case externalModification(String)
+    case postWriteValidationFailed(String)
+    case backupVerificationFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -307,6 +489,40 @@ enum LibraryError: LocalizedError {
             return localized("%@ 第 %@ 条的 parallelLines 无效", String(describing: name), String(describing: idx))
         case .parallelMismatch(let name, let idx):
             return localized("%@ 第 %@ 条的逐行对照与原文或译文不一致", String(describing: name), String(describing: idx))
+        case .corruptPrivateFile(let detail):
+            return localized("现有私人诗库文件异常，已拒绝覆盖：%@", String(describing: detail))
+        case .externalModification(let name):
+            return localized("%@ 在保存期间被外部修改，已中止覆盖。", String(describing: name))
+        case .postWriteValidationFailed(let detail):
+            return localized("写入后校验失败，已自动回滚原诗库：%@", String(describing: detail))
+        case .backupVerificationFailed(let detail):
+            return localized("备份创建或完整性校验失败，已中止覆盖原诗库：%@", String(describing: detail))
+        }
+    }
+}
+
+enum PrivateBackupKind {
+    case regular
+    case preRestore
+
+    var prefix: String {
+        switch self {
+        case .regular: return "my-poems-"
+        case .preRestore: return "my-poems-pre-restore-"
+        }
+    }
+
+    var excludePrefix: String? {
+        switch self {
+        case .regular: return "my-poems-pre-restore-"
+        case .preRestore: return nil
+        }
+    }
+
+    var retentionLimit: Int {
+        switch self {
+        case .regular: return 10
+        case .preRestore: return 5
         }
     }
 }
@@ -320,8 +536,13 @@ final class LibraryStore {
     static let appSupportDir = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Application Support/PianKeShi", isDirectory: true)
 
-    static var settingsURL: URL { appSupportDir.appendingPathComponent("settings.json") }
-    static var favoritesURL: URL { appSupportDir.appendingPathComponent("favorites.json") }
+    static var stateDir: URL {
+        libraryDirectoryOverride ?? appSupportDir
+    }
+
+    static var settingsURL: URL { stateDir.appendingPathComponent("settings.json") }
+    static var favoritesURL: URL { stateDir.appendingPathComponent("favorites.json") }
+    static var readingStateURL: URL { stateDir.appendingPathComponent("reading-state.json") }
 
     static func bundledLibraryDirectory() -> URL? {
         guard let resURL = Bundle.main.resourceURL else { return nil }
@@ -390,7 +611,8 @@ final class LibraryStore {
 
         var seeded = AppSettings()
         let legacyURL = defaultUbersichtLib.appendingPathComponent("config.json")
-        if let data = try? Data(contentsOf: legacyURL),
+        if libraryDirectoryOverride == nil,
+           let data = try? Data(contentsOf: legacyURL),
            let legacy = try? decoder.decode(LegacyUbersichtConfig.self, from: data) {
             if let v = legacy.intervalMinutes { seeded.intervalMinutes = v }
             if let v = legacy.right { seeded.right = v }
@@ -403,6 +625,9 @@ final class LibraryStore {
             if let v = legacy.readingMode { seeded.readingMode = v }
             if let v = legacy.balanceCategories { seeded.balanceCategories = v }
             if let v = legacy.balanceAuthors { seeded.balanceAuthors = v }
+            if seeded.readingMode == "original" || !seeded.showTranslation {
+                seeded.foreignDisplayMode = .originalOnly
+            }
             if let mode = legacy.mode {
                 switch mode {
                 case "private": seeded.scope = .privateOnly
@@ -413,21 +638,17 @@ final class LibraryStore {
         }
         let final = seeded.clamped()
         if !seedOnly {
-            saveSettings(final)
+            try? saveSettings(final)
         }
         return final
     }
 
-    static func saveSettings(_ settings: AppSettings) {
-        do {
-            try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(settings.clamped())
-            try atomicWrite(data: data, to: settingsURL)
-        } catch {
-            NSLog("Poement saveSettings error: %@", error.localizedDescription)
-        }
+    static func saveSettings(_ settings: AppSettings) throws {
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(settings.clamped())
+        try atomicWrite(data: data, to: settingsURL)
     }
 
     static func loadFavoritesRecord() -> FavoritesRecord {
@@ -438,27 +659,45 @@ final class LibraryStore {
         return FavoritesRecord()
     }
 
-    static func saveFavoritesRecord(_ record: FavoritesRecord) {
-        do {
-            try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(record)
-            try atomicWrite(data: data, to: favoritesURL)
-        } catch {
-            NSLog("Poement saveFavoritesRecord error: %@", error.localizedDescription)
+    static func saveFavoritesRecord(_ record: FavoritesRecord) throws {
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(record)
+        try atomicWrite(data: data, to: favoritesURL)
+    }
+
+    static func loadReadingState() -> ReadingState {
+        if let data = try? Data(contentsOf: readingStateURL) {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            if let state = try? decoder.decode(ReadingState.self, from: data) {
+                return state
+            }
         }
+        return ReadingState()
+    }
+
+    static func saveReadingState(_ state: ReadingState) throws {
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(state)
+        try atomicWrite(data: data, to: readingStateURL)
     }
 
     static func loadLibrary(from url: URL, origin: PoemOrigin) throws -> [NormalizedPoem] {
-        let data = try Data(contentsOf: url)
-        let rawList: [RawPoem]
-        do {
-            rawList = try JSONDecoder().decode([RawPoem].self, from: data)
-        } catch {
-            throw LibraryError.invalidArray(url.lastPathComponent)
+        try autoreleasepool {
+            let data = try Data(contentsOf: url)
+            let rawList: [RawPoem]
+            do {
+                rawList = try JSONDecoder().decode([RawPoem].self, from: data)
+            } catch {
+                throw LibraryError.invalidArray(url.lastPathComponent)
+            }
+            return try normalize(rawList: rawList, fileName: url.lastPathComponent, origin: origin)
         }
-        return try normalize(rawList: rawList, fileName: url.lastPathComponent, origin: origin)
     }
 
     static func normalize(rawList: [RawPoem], fileName: String, origin: PoemOrigin) throws -> [NormalizedPoem] {
@@ -537,13 +776,169 @@ final class LibraryStore {
         return output
     }
 
-    static func appendPrivatePoem(title: String, author: String, era: String, text: String, in libraryDir: URL) throws -> NormalizedPoem {
+    static func backupsDirectory(in libraryDir: URL) -> URL {
+        libraryDir.appendingPathComponent("backups", isDirectory: true)
+    }
+
+    static func createPrivateBackup(of sourceURL: URL, in libraryDir: URL, kind: PrivateBackupKind = .regular) throws -> URL {
+        let fm = FileManager.default
+        let dir = backupsDirectory(in: libraryDir)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let sourceData = try Data(contentsOf: sourceURL)
+
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let stamp = fmt.string(from: Date())
+
+        var seq = 1
+        var backupURL = dir.appendingPathComponent(String(format: "%@%@-%03d.json", kind.prefix, stamp, seq))
+        while fm.fileExists(atPath: backupURL.path) {
+            seq += 1
+            backupURL = dir.appendingPathComponent(String(format: "%@%@-%03d.json", kind.prefix, stamp, seq))
+        }
+
+        // Write fresh backup bytes rather than copyItem so source file mtime is never inherited
+        try sourceData.write(to: backupURL, options: .atomic)
+
+        let sorted = listPrivateBackups(in: libraryDir, kind: kind)
+        if sorted.count > kind.retentionLimit {
+            for old in sorted.dropFirst(kind.retentionLimit) where old.standardizedFileURL != backupURL.standardizedFileURL {
+                try? fm.removeItem(at: old)
+            }
+        }
+
+        guard fm.fileExists(atPath: backupURL.path),
+              let writtenData = try? Data(contentsOf: backupURL),
+              writtenData == sourceData else {
+            throw LibraryError.backupVerificationFailed(localized("备份文件 %@ 缺失或内容不一致", String(describing: backupURL.lastPathComponent)))
+        }
+
+        return backupURL
+    }
+
+    private static func backupSortKey(url: URL, kind: PrivateBackupKind, creationDate: Date) -> (timestamp: String, seq: Int, created: Date, name: String) {
+        let name = url.lastPathComponent
+        var stem = name
+        if stem.hasPrefix(kind.prefix) {
+            stem.removeFirst(kind.prefix.count)
+        }
+        if stem.hasSuffix(".json") {
+            stem.removeLast(5)
+        }
+        let parts = stem.split(separator: "-").map(String.init)
+        if parts.count >= 2 && parts[0].count == 8 && parts[1].count == 6 {
+            let millis: String
+            let seq: Int
+            if parts.count >= 3 && parts[2].count == 3 {
+                millis = parts[2]
+                seq = parts.count >= 4 ? (Int(parts[3]) ?? 0) : 0
+            } else {
+                millis = "000"
+                seq = parts.count >= 3 ? (Int(parts[2]) ?? 0) : 0
+            }
+            return ("\(parts[0])-\(parts[1])-\(millis)", seq, creationDate, name)
+        }
+        return ("00000000-000000-000", 0, creationDate, name)
+    }
+
+    static func listPrivateBackups(in libraryDir: URL, kind: PrivateBackupKind) -> [URL] {
+        let dir = backupsDirectory(in: libraryDir)
+        let keys: [URLResourceKey] = [.creationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
+            return []
+        }
+        return files.filter { url in
+            let name = url.lastPathComponent
+            guard name.hasPrefix(kind.prefix), url.pathExtension == "json" else { return false }
+            if let ex = kind.excludePrefix, name.hasPrefix(ex) { return false }
+            return true
+        }.sorted { a, b in
+            let ca = ((try? a.resourceValues(forKeys: Set(keys)))?.creationDate) ?? .distantPast
+            let cb = ((try? b.resourceValues(forKeys: Set(keys)))?.creationDate) ?? .distantPast
+            let ka = backupSortKey(url: a, kind: kind, creationDate: ca)
+            let kb = backupSortKey(url: b, kind: kind, creationDate: cb)
+            if ka.timestamp != kb.timestamp { return ka.timestamp > kb.timestamp }
+            if ka.seq != kb.seq { return ka.seq > kb.seq }
+            if ka.created != kb.created { return ka.created > kb.created }
+            return ka.name.localizedStandardCompare(kb.name) == .orderedDescending
+        }
+    }
+
+    static func latestPrivateBackup(in libraryDir: URL) -> URL? {
+        listPrivateBackups(in: libraryDir, kind: .regular).first
+    }
+
+    static func latestPreRestoreSnapshot(in libraryDir: URL) -> URL? {
+        listPrivateBackups(in: libraryDir, kind: .preRestore).first
+    }
+
+    static func restorePrivateBackup(
+        from backupURL: URL,
+        in libraryDir: URL,
+        verifyAfterWrite: (([NormalizedPoem]) throws -> Void)? = nil
+    ) throws -> (restoredCount: Int, preRestoreSnapshot: URL?) {
+        let poems = try loadLibrary(from: backupURL, origin: .privateLib)
+        let expectedIDs = Set(poems.map(\.id))
+        let data = try Data(contentsOf: backupURL)
         let myURL = libraryDir.appendingPathComponent("my-poems.json")
+
+        var snapshot: URL? = nil
+        if FileManager.default.fileExists(atPath: myURL.path),
+           let curData = try? Data(contentsOf: myURL),
+           !(String(data: curData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            snapshot = try createPrivateBackup(of: myURL, in: libraryDir, kind: .preRestore)
+        }
+
+        do {
+            try atomicWrite(data: data, to: myURL)
+            let verified = try loadLibrary(from: myURL, origin: .privateLib)
+            guard verified.count == poems.count, Set(verified.map(\.id)) == expectedIDs else {
+                throw LibraryError.postWriteValidationFailed(localized("恢复后数量或作品 ID 校验不一致"))
+            }
+            try verifyAfterWrite?(verified)
+            return (verified.count, snapshot)
+        } catch {
+            if let snapshot, let snapData = try? Data(contentsOf: snapshot) {
+                try? atomicWrite(data: snapData, to: myURL)
+                _ = try? loadLibrary(from: myURL, origin: .privateLib)
+            }
+            if error is LibraryError {
+                throw error
+            }
+            throw LibraryError.postWriteValidationFailed(error.localizedDescription)
+        }
+    }
+
+    static func appendPrivatePoem(title: String, author: String, era: String, text: String, in libraryDir: URL) throws -> NormalizedPoem {
+        let fm = FileManager.default
+        try fm.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+        let myURL = libraryDir.appendingPathComponent("my-poems.json")
+
         var array: [[String: Any]] = []
-        if FileManager.default.fileExists(atPath: myURL.path) {
+        var existingIDs = Set<String>()
+        var origModDate: Date? = nil
+        var backupURL: URL? = nil
+
+        if fm.fileExists(atPath: myURL.path) {
+            origModDate = (try? fm.attributesOfItem(atPath: myURL.path)[.modificationDate]) as? Date
             let data = try Data(contentsOf: myURL)
-            if let existing = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                array = existing
+            let trimmedText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmedText.isEmpty {
+                let obj: Any
+                do {
+                    obj = try JSONSerialization.jsonObject(with: data)
+                } catch {
+                    throw LibraryError.corruptPrivateFile(localized("JSON 解析失败（%@）", String(describing: error.localizedDescription)))
+                }
+                guard let existingArray = obj as? [[String: Any]] else {
+                    throw LibraryError.corruptPrivateFile(localized("根节点必须是 JSON 对象数组"))
+                }
+                let validatedExisting = try loadLibrary(from: myURL, origin: .privateLib)
+                existingIDs = Set(validatedExisting.map(\.id))
+                array = existingArray
+                backupURL = try createPrivateBackup(of: myURL, in: libraryDir, kind: .regular)
             }
         }
 
@@ -551,7 +946,11 @@ final class LibraryStore {
         let cleanAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanEra = era.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanText = text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        let id = "my-user-\(UUID().uuidString.prefix(8).lowercased())"
+
+        var id = "my-user-\(UUID().uuidString.prefix(8).lowercased())"
+        while existingIDs.contains(id) {
+            id = "my-user-\(UUID().uuidString.prefix(8).lowercased())"
+        }
 
         let newObj: [String: Any] = [
             "id": id,
@@ -565,30 +964,53 @@ final class LibraryStore {
             "favorite": false,
             "rights": "仅限本机个人欣赏收藏，勿公开分发。"
         ]
+
+        let expectedCount = array.count + 1
         array.append(newObj)
 
         let outData = try JSONSerialization.data(withJSONObject: array, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+
+        // Verify no concurrent external edit before replacing
+        if let expectedMod = origModDate, fm.fileExists(atPath: myURL.path) {
+            let currentMod = (try? fm.attributesOfItem(atPath: myURL.path)[.modificationDate]) as? Date
+            if currentMod != expectedMod {
+                throw LibraryError.externalModification("my-poems.json")
+            }
+        }
+
         try atomicWrite(data: outData, to: myURL)
 
-        let normalized = try normalize(
-            rawList: [RawPoem(
-                id: id, title: cleanTitle, author: cleanAuthor,
-                era: cleanEra.isEmpty ? "当代" : cleanEra, text: cleanText,
-                language: "zh", category: "contemporary",
-                titleZh: nil, authorZh: nil, translation: nil,
-                parallelLines: nil, tags: ["中国", "现当代诗", cleanAuthor],
-                favorite: false, source: nil, rights: nil
-            )],
-            fileName: "my-poems.json",
-            origin: .privateLib
-        )
-        return normalized[0]
+        // Post-write reload and verification
+        do {
+            let reloaded = try loadLibrary(from: myURL, origin: .privateLib)
+            let reloadedIDs = Set(reloaded.map(\.id))
+            guard reloaded.count == expectedCount,
+                  reloadedIDs.contains(id),
+                  existingIDs.isSubset(of: reloadedIDs),
+                  let added = reloaded.first(where: { $0.id == id }) else {
+                throw LibraryError.postWriteValidationFailed(localized("数量或作品 ID 校验不一致"))
+            }
+            return added
+        } catch {
+            if let backupURL {
+                try? _ = restorePrivateBackup(from: backupURL, in: libraryDir)
+            }
+            if error is LibraryError {
+                throw error
+            }
+            throw LibraryError.postWriteValidationFailed(error.localizedDescription)
+        }
     }
 
     static func atomicWrite(data: Data, to url: URL) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: url.path) {
+            try data.write(to: url, options: .atomic)
+            return
+        }
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).tmp.\(ProcessInfo.processInfo.processIdentifier)")
         try data.write(to: tmp, options: .atomic)
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp, backupItemName: nil, options: [])
+        _ = try fm.replaceItemAt(url, withItemAt: tmp, backupItemName: nil, options: [])
     }
 
     private static func nonEmptyTrimmedLines(_ text: String) -> [String] {

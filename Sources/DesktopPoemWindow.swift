@@ -41,6 +41,7 @@ final class ScrollViewportContainer: NSView {
 final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     private let rootContainer = NSView()
     private let glassBackground = NSVisualEffectView()
+    private let glassScrimLayer = CALayer()
     private let paperBackground = NSView()
     private let dragOverlay = NSView()
     private let dragLabel = NSTextField(labelWithString: localized("拖动调整位置（右键或菜单锁定）"))
@@ -53,6 +54,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     private let scrollContainer = ScrollViewportContainer()
     private let scrollView = NSScrollView()
     private let bodyView = OutlinedTextView()
+    private let expandButton = NSButton()
 
     private let hoverCapsule = NSVisualEffectView()
     private let prevButton = NSButton()
@@ -65,12 +67,23 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     var onNext: (() -> Void)?
     var onToggleFavorite: (() -> Void)?
     var onCopy: (() -> Void)?
-    var onMovedOffsets: ((Double, Double) -> Void)?
+    var onOpenFullReader: (() -> Void)?
+    var onOffsetsSettled: ((Double, Double) -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
+    var onUserScrolled: (() -> Void)?
 
     private var currentSettings: AppSettings = AppSettings()
     private var currentPoemKey: String?
+    private var currentPoem: NormalizedPoem?
+    private var currentIsFavorite: Bool = false
+    private var currentCanGoPrevious: Bool = false
+    private var currentWarnings: [String] = []
+    private var currentPinNote: String? = nil
+
     private var isUnlocked: Bool = false
-    private var isMouseInside: Bool = false
+    private var isProgrammaticScroll: Bool = false
+    private var dragSaveWork: DispatchWorkItem?
+    private var pendingOffsets: (Double, Double)?
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -84,6 +97,11 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         )
         setupWindow()
         setupViews()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        dragSaveWork?.cancel()
     }
 
     private func setupWindow() {
@@ -108,7 +126,9 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         glassBackground.layer?.cornerRadius = 18
         glassBackground.layer?.masksToBounds = true
         glassBackground.layer?.borderWidth = 0.5
-        glassBackground.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        glassBackground.layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
+        glassScrimLayer.backgroundColor = NSColor(srgbRed: 18/255.0, green: 22/255.0, blue: 28/255.0, alpha: 0.24).cgColor
+        glassBackground.layer?.addSublayer(glassScrimLayer)
         glassBackground.isHidden = true
         rootContainer.addSubview(glassBackground)
 
@@ -151,8 +171,22 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
         scrollView.documentView = bodyView
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScrollBoundsDidChange(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
         scrollContainer.addSubview(scrollView)
         contentStack.addSubview(scrollContainer)
+
+        expandButton.isBordered = false
+        expandButton.bezelStyle = .inline
+        expandButton.target = self
+        expandButton.action = #selector(handleExpandFullReader)
+        expandButton.isHidden = true
+        contentStack.addSubview(expandButton)
 
         setupHoverCapsule()
     }
@@ -196,6 +230,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     @objc private func handlePrev() { onPrevious?() }
     @objc private func handleNext() { onNext?() }
     @objc private func handleFav() { onToggleFavorite?() }
+    @objc private func handleExpandFullReader() { onOpenFullReader?() }
+
     @objc private func handleCopy() {
         onCopy?()
         let okImage = NSImage(systemSymbolName: "checkmark", accessibilityDescription: localized("已复制"))?
@@ -206,8 +242,13 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             guard let self else { return }
             self.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: localized("复制全文"))?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
-            self.updateCapsuleTint()
+            self.updateCapsuleTint(isFavorite: self.currentIsFavorite)
         }
+    }
+
+    @objc private func handleScrollBoundsDidChange(_ note: Notification) {
+        guard !isProgrammaticScroll else { return }
+        onUserScrolled?()
     }
 
     func setUnlocked(_ unlocked: Bool) {
@@ -218,13 +259,69 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         if unlocked {
             dragLabel.sizeToFit()
             dragLabel.frame = NSRect(x: 12, y: rootContainer.bounds.height - 22, width: dragLabel.bounds.width + 8, height: 16)
+            hoverCapsule.alphaValue = 0
+        } else {
+            dragSaveWork?.cancel()
+            dragSaveWork = nil
+            if let (r, t) = pendingOffsets {
+                pendingOffsets = nil
+                onOffsetsSettled?(r, t)
+            }
         }
     }
 
-    func render(poem: NormalizedPoem?, isFavorite: Bool, canGoPrevious: Bool, warnings: [String], settings: AppSettings) {
-        let shouldCrossFade = (currentPoemKey != nil && poem?.key != currentPoemKey)
+    func repositionForScreenChange() {
+        render(
+            poem: currentPoem,
+            isFavorite: currentIsFavorite,
+            canGoPrevious: currentCanGoPrevious,
+            warnings: currentWarnings,
+            settings: currentSettings,
+            isNewPoem: false,
+            pinNote: currentPinNote
+        )
+    }
+
+    var isExpandButtonVisible: Bool {
+        !expandButton.isHidden
+    }
+
+    var currentScrollY: CGFloat {
+        scrollView.contentView.bounds.origin.y
+    }
+
+    func scrollBodyForTesting(y: CGFloat) {
+        isProgrammaticScroll = true
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: y))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        isProgrammaticScroll = false
+    }
+
+    func render(
+        poem: NormalizedPoem?,
+        isFavorite: Bool,
+        canGoPrevious: Bool,
+        warnings: [String],
+        settings: AppSettings,
+        isNewPoem: Bool = true,
+        pinNote: String? = nil
+    ) {
+        let shouldCrossFade = isNewPoem
+            && currentPoemKey != nil
+            && poem?.key != currentPoemKey
+            && settings.enableFadeTransition
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        let savedScrollOrigin = scrollView.contentView.bounds.origin
+        let isSamePoem = (poem?.key == currentPoemKey)
+
         currentPoemKey = poem?.key
+        currentPoem = poem
+        currentIsFavorite = isFavorite
+        currentCanGoPrevious = canGoPrevious
+        currentWarnings = warnings
         currentSettings = settings
+        currentPinNote = pinNote
 
         let palette = PoemAttributedBuilder.palette(for: settings)
         let padding: CGFloat = (settings.visualTheme == .transparent) ? 16 : 24
@@ -233,58 +330,115 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
         let rawColumnWidth: CGFloat
         if let poem {
-            rawColumnWidth = poem.displayWidth(baseWidth: settings.width, fontSize: settings.fontSize, autoWidth: settings.autoWidth)
+            rawColumnWidth = poem.displayWidth(baseWidth: settings.width, fontSize: settings.fontSize, titleFontSize: settings.titleFontSize, autoWidth: settings.autoWidth)
         } else {
             rawColumnWidth = CGFloat(settings.width)
         }
         let columnWidth = min(maxColumnWidth, rawColumnWidth)
         let windowWidth = columnWidth + padding * 2
 
-        // Theme background visibility
+        let isClassicalCentered = (poem?.group == .classical && settings.classicalCentered)
+
         glassBackground.isHidden = (settings.visualTheme != .frostedGlass)
         paperBackground.isHidden = (settings.visualTheme != .warmPaper)
         hasShadow = (settings.visualTheme != .transparent)
 
-        // Seal & Eyebrow
         sealBadge.isHidden = (poem == nil)
         sealBadge.character = poem?.sealCharacter ?? "诗"
         sealBadge.showsDropShadow = palette.sealDropShadow
+
+        eyebrowView.customAccessibilityLabel = localized("片刻 · 诗")
         eyebrowView.update(
-            attributedString: PoemAttributedBuilder.buildEyebrow(palette: palette),
+            attributedString: PoemAttributedBuilder.buildEyebrow(palette: palette, subtitle: pinNote),
             width: columnWidth - 26,
-            edgeColor: palette.edge,
-            useOutline: palette.useOutline
+            palette: palette
         )
 
-        // Header & Body
-        if let poem {
-            let headerAttr = PoemAttributedBuilder.buildHeader(poem: poem, isFavorite: isFavorite, settings: settings, palette: palette)
-            headerView.update(attributedString: headerAttr, width: columnWidth, edgeColor: palette.edge, useOutline: palette.useOutline)
+        var isTruncatedExcerpt = false
+        var totalPoemLines = 0
 
-            let bodyAttr = PoemAttributedBuilder.buildBody(poem: poem, settings: settings, palette: palette)
-            bodyView.update(attributedString: bodyAttr, width: columnWidth, edgeColor: palette.edge, useOutline: palette.useOutline)
+        if let poem {
+            let fMode = poem.effectiveForeignMode(settings: settings)
+            let locTitle = poem.localizedTitle(readingMode: settings.readingMode, foreignMode: fMode)
+            let locAuthor = poem.localizedAuthor(readingMode: settings.readingMode, foreignMode: fMode)
+
+            headerView.customAccessibilityLabel = localized("标题与作者")
+            let headerAttr = PoemAttributedBuilder.buildHeader(
+                poem: poem,
+                isFavorite: isFavorite,
+                settings: settings,
+                palette: palette,
+                centered: isClassicalCentered
+            )
+            headerView.update(attributedString: headerAttr, width: columnWidth, palette: palette)
+
+            bodyView.customAccessibilityLabel = "\(locTitle)，\(locAuthor)"
+            if settings.longPoemMode == .excerpt {
+                let excerptLimit = min(340.0, floor(screenFrame.height * 0.40))
+                let res = PoemAttributedBuilder.buildExcerptBody(
+                    poem: poem,
+                    settings: settings,
+                    palette: palette,
+                    centered: isClassicalCentered,
+                    width: columnWidth,
+                    maxHeight: excerptLimit
+                )
+                isTruncatedExcerpt = res.isTruncated
+                totalPoemLines = res.totalLines
+                bodyView.update(attributedString: res.attributed, width: columnWidth, palette: palette)
+            } else {
+                let bodyAttr = PoemAttributedBuilder.buildBody(
+                    poem: poem,
+                    settings: settings,
+                    palette: palette,
+                    centered: isClassicalCentered
+                )
+                bodyView.update(attributedString: bodyAttr, width: columnWidth, palette: palette)
+            }
         } else {
             let msg = warnings.isEmpty ? localized("当前范围没有匹配的诗歌，请检查诗库范围设置或添加私人诗歌。") : warnings.joined(separator: "\n")
-            headerView.update(attributedString: NSAttributedString(string: ""), width: columnWidth, edgeColor: palette.edge, useOutline: palette.useOutline)
+            headerView.customAccessibilityLabel = ""
+            headerView.update(attributedString: NSAttributedString(string: ""), width: columnWidth, palette: palette)
+            bodyView.customAccessibilityLabel = localized("提示")
             bodyView.update(
-                attributedString: PoemAttributedBuilder.buildEmptyOrWarning(msg, settings: settings, palette: palette),
+                attributedString: PoemAttributedBuilder.buildEmptyOrWarning(msg, palette: palette),
                 width: columnWidth,
-                edgeColor: palette.edge,
-                useOutline: palette.useOutline
+                palette: palette
             )
         }
 
         dividerView.lineColor = palette.divider
+        dividerView.isCentered = isClassicalCentered
         dividerView.isHidden = (poem == nil)
 
-        // Compute vertical layout (flipped coordinates inside contentStack? Let's place using standard AppKit bottom-up coordinates cleanly)
+        if isTruncatedExcerpt {
+            expandButton.isHidden = false
+            let para = NSMutableParagraphStyle()
+            para.alignment = isClassicalCentered ? .center : .left
+            let titleAttr = NSAttributedString(
+                string: localized("全诗 %@ 行 · 展开 ›", String(describing: totalPoemLines)),
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
+                    .foregroundColor: palette.secondary.withAlphaComponent(0.78),
+                    .paragraphStyle: para
+                ]
+            )
+            expandButton.attributedTitle = titleAttr
+        } else {
+            expandButton.isHidden = true
+        }
+
         let eyebrowRowH = max(17, eyebrowView.contentHeight)
         let headerH = poem == nil ? 0 : headerView.contentHeight
         let dividerH: CGFloat = poem == nil ? 0 : 1
         let maxBodyHeight = max(140, floor(screenFrame.height * 0.60))
         let actualBodyHeight = bodyView.contentHeight
-        let scrollable = actualBodyHeight > maxBodyHeight
-        let viewportHeight = min(actualBodyHeight, maxBodyHeight)
+        let scrollable = (settings.longPoemMode == .scroll) && (actualBodyHeight > maxBodyHeight)
+        let viewportHeight = (settings.longPoemMode == .excerpt)
+            ? actualBodyHeight
+            : min(actualBodyHeight, maxBodyHeight)
+        let expandRowH: CGFloat = isTruncatedExcerpt ? 24 : 0
+        let gapToExpand: CGFloat = isTruncatedExcerpt ? 8 : 0
 
         let gapEyebrowToHeader: CGFloat = poem == nil ? 12 : 16
         let gapHeaderToDivider: CGFloat = poem == nil ? 0 : 10
@@ -298,6 +452,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             + dividerH
             + gapDividerToBody
             + viewportHeight
+            + gapToExpand
+            + expandRowH
             + padding
 
         let clampedRight = min(CGFloat(settings.right), max(0, screenFrame.width - windowWidth - 16))
@@ -311,6 +467,10 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         let bounds = NSRect(x: 0, y: 0, width: windowWidth, height: totalHeight)
         rootContainer.frame = bounds
         glassBackground.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glassScrimLayer.frame = bounds
+        CATransaction.commit()
         paperBackground.frame = bounds
         dragOverlay.frame = bounds
         contentStack.frame = bounds
@@ -334,16 +494,36 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             headerView.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: headerH)
             cursorY -= gapHeaderToDivider
             cursorY -= dividerH
-            dividerView.frame = NSRect(x: padding, y: cursorY, width: 44, height: 1)
+            let divW: CGFloat = isClassicalCentered ? min(96, columnWidth * 0.45) : 44
+            let divX: CGFloat = isClassicalCentered ? padding + (columnWidth - divW) * 0.5 : padding
+            dividerView.frame = NSRect(x: divX, y: cursorY, width: divW, height: 1)
             cursorY -= gapDividerToBody
         }
 
         cursorY -= viewportHeight
         scrollContainer.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: viewportHeight)
         scrollView.frame = scrollContainer.bounds
+        scrollView.hasVerticalScroller = scrollable
         bodyView.frame = NSRect(x: 0, y: 0, width: columnWidth, height: actualBodyHeight)
-        bodyView.scroll(NSPoint(x: 0, y: 0))
+
+        isProgrammaticScroll = true
+        if !isNewPoem && isSamePoem && scrollable {
+            let maxY = max(0, actualBodyHeight - viewportHeight)
+            let restoredY = min(savedScrollOrigin.y, maxY)
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: restoredY))
+        } else {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: 0))
+        }
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        isProgrammaticScroll = false
+
         scrollContainer.scrollFadeActive = scrollable
+
+        if isTruncatedExcerpt {
+            cursorY -= gapToExpand
+            cursorY -= expandRowH
+            expandButton.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: expandRowH)
+        }
 
         hoverCapsule.frame = NSRect(
             x: windowWidth - hoverCapsule.bounds.width - max(10, padding - 4),
@@ -364,7 +544,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         if shouldCrossFade {
             contentStack.alphaValue = 0.0
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
+                ctx.duration = 0.35
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 contentStack.animator().alphaValue = 1.0
             }
@@ -378,7 +558,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     }
 
     private func updateCapsuleTint(isFavorite: Bool? = nil) {
-        let fav = isFavorite ?? false
+        let fav = isFavorite ?? currentIsFavorite
         let iconTint = NSColor.white.withAlphaComponent(0.92)
         prevButton.contentTintColor = iconTint
         nextButton.contentTintColor = iconTint
@@ -403,7 +583,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        isMouseInside = true
+        onHoverChanged?(true)
         guard currentSettings.showHoverControls, !isUnlocked else { return }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.18
@@ -412,7 +592,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     }
 
     override func mouseExited(with event: NSEvent) {
-        isMouseInside = false
+        onHoverChanged?(false)
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.18
             hoverCapsule.animator().alphaValue = 0.0
@@ -424,6 +604,14 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         let screenFrame = (screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let newRight = max(0, Double(screenFrame.maxX - frame.maxX))
         let newTop = max(0, Double(screenFrame.maxY - frame.maxY))
-        onMovedOffsets?(newRight, newTop)
+        pendingOffsets = (newRight, newTop)
+        dragSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let offsets = self.pendingOffsets else { return }
+            self.pendingOffsets = nil
+            self.onOffsetsSettled?(offsets.0, offsets.1)
+        }
+        dragSaveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 }

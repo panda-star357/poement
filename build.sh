@@ -9,7 +9,7 @@ CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RES_DIR="$CONTENTS_DIR/Resources"
 DEFAULT_LIB_DIR="$RES_DIR/DefaultLibrary"
-ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
+MAKE_PKG=0
 
 UNIVERSAL=0
 INSTALL_APP=0
@@ -20,6 +20,7 @@ for arg in "$@"; do
     case "$arg" in
         --universal) UNIVERSAL=1 ;;
         --install) INSTALL_APP=1 ;;
+        --pkg) MAKE_PKG=1 ;;
         --zip) MAKE_ZIP=1 ;;
         -h|--help)
             cat <<'USAGE'
@@ -28,6 +29,7 @@ Usage: ./build.sh [options]
 Options:
   --universal   Build a universal (arm64 + x86_64) macOS binary
   --install     Copy the built Poement.app into /Applications
+  --pkg         Build a double-click macOS installer in build/
   --zip         Create a distributable zip archive in build/
   -h, --help    Show this help message
 USAGE
@@ -40,85 +42,9 @@ USAGE
     esac
 done
 
-rm -rf "$APP_DIR" "$ICONSET_DIR"
-mkdir -p "$MACOS_DIR" "$RES_DIR" "$DEFAULT_LIB_DIR" "$ICONSET_DIR"
-
-echo "Generating AppIcon..."
-swift - "$ICONSET_DIR" <<'EOF'
-import AppKit
-import Foundation
-
-let outDir = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-let sizes: [(String, Int)] = [
-    ("icon_16x16.png", 16),
-    ("icon_16x16@2x.png", 32),
-    ("icon_32x32.png", 32),
-    ("icon_32x32@2x.png", 64),
-    ("icon_128x128.png", 128),
-    ("icon_128x128@2x.png", 256),
-    ("icon_256x256.png", 256),
-    ("icon_256x256@2x.png", 512),
-    ("icon_512x512.png", 512),
-    ("icon_512x512@2x.png", 1024),
-]
-
-for (filename, px) in sizes {
-    let s = CGFloat(px)
-    let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px,
-        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-    )!
-    rep.size = NSSize(width: s, height: s)
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-
-    let outer = NSRect(x: s * 0.08, y: s * 0.08, width: s * 0.84, height: s * 0.84)
-    let bgPath = NSBezierPath(roundedRect: outer, xRadius: s * 0.19, yRadius: s * 0.19)
-    let bgGrad = NSGradient(
-        starting: NSColor(srgbRed: 0.13, green: 0.14, blue: 0.17, alpha: 1.0),
-        ending: NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1.0)
-    )!
-    bgGrad.draw(in: bgPath, angle: -90)
-
-    NSColor(white: 1.0, alpha: 0.12).setStroke()
-    bgPath.lineWidth = max(1.0, s * 0.012)
-    bgPath.stroke()
-
-    let sealRect = NSRect(x: s * 0.25, y: s * 0.25, width: s * 0.50, height: s * 0.50)
-    let sealPath = NSBezierPath(roundedRect: sealRect, xRadius: s * 0.08, yRadius: s * 0.08)
-    NSColor(srgbRed: 0.722, green: 0.231, blue: 0.165, alpha: 1.0).setFill()
-    sealPath.fill()
-
-    let innerSeal = sealRect.insetBy(dx: s * 0.035, dy: s * 0.035)
-    let innerPath = NSBezierPath(roundedRect: innerSeal, xRadius: s * 0.055, yRadius: s * 0.055)
-    NSColor(white: 1.0, alpha: 0.35).setStroke()
-    innerPath.lineWidth = max(0.75, s * 0.01)
-    innerPath.stroke()
-
-    let fontSize = s * 0.31
-    let font = NSFont(name: "STSongti-SC-Bold", size: fontSize)
-        ?? NSFont(name: "Songti SC", size: fontSize)
-        ?? NSFont.systemFont(ofSize: fontSize, weight: .bold)
-    let attr = NSAttributedString(string: "诗", attributes: [
-        .font: font,
-        .foregroundColor: NSColor(srgbRed: 1.0, green: 0.985, blue: 0.96, alpha: 0.96)
-    ])
-    let textSize = attr.size()
-    let textOrigin = NSPoint(
-        x: (s - textSize.width) * 0.5,
-        y: (s - textSize.height) * 0.5 - s * 0.01
-    )
-    attr.draw(at: textOrigin)
-
-    NSGraphicsContext.restoreGraphicsState()
-    let pngData = rep.representation(using: .png, properties: [:])!
-    try pngData.write(to: outDir.appendingPathComponent(filename))
-}
-EOF
-
-iconutil -c icns "$ICONSET_DIR" -o "$RES_DIR/AppIcon.icns"
-rm -rf "$ICONSET_DIR"
+rm -rf "$APP_DIR"
+mkdir -p "$MACOS_DIR" "$RES_DIR" "$DEFAULT_LIB_DIR"
+cp "$ROOT/Resources/AppIcon.icns" "$ROOT"/Resources/PoementMenuBarTemplate*.png "$RES_DIR/"
 
 compile_arch() {
     local arch="$1"
@@ -166,6 +92,21 @@ if [[ "$MAKE_ZIP" -eq 1 ]]; then
     rm -f "$ZIP_PATH"
     ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
     echo "Packaged: $ZIP_PATH"
+fi
+
+if [[ "$MAKE_PKG" -eq 1 ]]; then
+    STAGE="$(mktemp -d)"
+    trap 'rm -rf "$STAGE"' EXIT
+    mkdir "$STAGE/root"
+    ditto --norsrc --noextattr "$APP_DIR" "$STAGE/root/$APP_NAME"
+    VERSION="$(plutil -extract CFBundleVersion raw "$CONTENTS_DIR/Info.plist")"
+    # Never relocate the installation into another checkout or backup with the same bundle ID.
+    pkgbuild --analyze --root "$STAGE/root" "$STAGE/components.plist"
+    plutil -replace 0.BundleIsRelocatable -bool false "$STAGE/components.plist"
+    plutil -replace 0.BundleOverwriteAction -string upgrade "$STAGE/components.plist"
+    pkgbuild --root "$STAGE/root" --component-plist "$STAGE/components.plist" \
+        --install-location /Applications --identifier com.piankeshi.desktop.pkg \
+        --version "$VERSION" --ownership recommended "$BUILD_DIR/Poement-macos-${ARCH_LABEL}.pkg"
 fi
 
 if [[ "$INSTALL_APP" -eq 1 ]]; then

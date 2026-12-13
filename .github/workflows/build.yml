@@ -21,21 +21,47 @@ jobs:
       - name: Build Universal macOS App
         run: |
           chmod +x build.sh
-          ./build.sh --universal --zip
+          ./build.sh --universal --zip --pkg
 
       - name: Run Self-Test (Clean Public Library)
         run: |
           ./build/Poement.app/Contents/MacOS/Poement --self-test --library-dir ./data
 
+      - name: Verify installer payload
+        run: |
+          cd build
+          pkgutil --expand-full Poement-macos-universal.pkg expanded
+          app=expanded/Payload/Poement.app
+          codesign --verify --deep --strict "$app"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Poement"
+          diff -r Poement.app "$app"
+          test -z "$(find "$app" \( -name my-poems.json -o -name settings.json -o -name favorites.json -o -name reading-state.json -o -iname '*.tt[fc]' -o -iname '*.ot[fc]' \))"
+          shasum -a 256 Poement-macos-universal.{pkg,zip} > SHA256SUMS.txt
+
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Poement-macos-universal
-          path: build/Poement-macos-universal.zip
+          path: |
+            build/Poement-macos-universal.pkg
+            build/Poement-macos-universal.zip
+            build/SHA256SUMS.txt
 
       - name: Create GitHub Release (on version tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: build/Poement-macos-universal.zip
-          generate_release_notes: true
+          files: |
+            build/Poement-macos-universal.pkg
+            build/Poement-macos-universal.zip
+            build/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+          body: |
+            **macOS 14+ · Apple Silicon & Intel**
+            双击 PKG 安装，然后从「应用程序」打开 Poement。ZIP 可手动安装。升级前请退出旧版。
+            菜单栏印章 → 外观与排版 → 字体风格 → 导入字体…，支持 TTF、OTF、TTC、OTC。
+            采用「山静诗长」图标，支持诗库搜索、长诗滚动或展开、阅读暂停、私人诗库备份与恢复。
+
+            Double-click the PKG and open Poement from Applications. To import a font, choose Appearance & Layout → Typeface → Import Font….
+            安装包未签名，应用仅临时签名，未经 Apple 公证。请核对 SHA256SUMS.txt。
+            Unsigned installer, ad-hoc signed app, no Apple notarization. [Apple guidance](https://support.apple.com/102445).

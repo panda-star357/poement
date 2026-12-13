@@ -23,7 +23,7 @@ A quiet, offline poetry reader for your Mac desktop. Built with Swift and AppKit
   - **无框浮墨（纯透明）**：米白字芯 + 细深色描边与微阴影，兼顾深浅壁纸。
   - **轻雾磨砂（玻璃卡片）**：macOS 原生 `NSVisualEffectView` 毛玻璃材质。
   - **素笺宣纸（米黄纸卡）**：温润纸感与墨色排版。
-- **三种中文字体风格**：宋体书卷 / 楷体雅韵 / 苹方极简，支持 15–24 px 字号切换与中文自适应列宽。
+- **内置字体和自定义字体**：宋体书卷 / 楷体雅韵 / 苹方极简，支持 15–24 px 字号切换与中文自适应列宽。
 - **均衡抽选引擎**：默认开启**分类均衡**与**作者均衡**，避免高频作者霸屏，同时避免连续重复；支持 100 步历史回看（上一首 / 下一首）。
 - **优雅交互**：
   - 菜单栏常驻控制（切换范围、外观、字体、字号、轮播间隔、开机自启等）。
@@ -45,13 +45,19 @@ A quiet, offline poetry reader for your Mac desktop. Built with Swift and AppKit
 
 ### 方式一：下载预编译版本（Releases）
 
-1. 前往本仓库的 **Releases** 页面下载对应版本。历史版本 v1.0.0 仍使用原名 PianKeShi。下列 Poement 文件名适用于改名后的构建。
-2. 解压得到 `Poement.app`，拖入 `/Applications`（应用程序）文件夹。
-3. 首次打开若 macOS 提示未公证开发者：在「访达」中右键点击 `Poement.app` → **打开**，或在终端执行：
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/Poement.app
-   open /Applications/Poement.app
-   ```
+1. [下载通用安装包](https://github.com/panda-star357/poement/releases/latest/download/Poement-macos-universal.pkg)，退出正在运行的旧版，双击打开，按安装器提示操作。
+2. 在「应用程序」里打开 Poement，点击菜单栏的印章。长诗默认直接滚动，也可选节选后展开。
+3. 如需手动安装，可在 [Releases](https://github.com/panda-star357/poement/releases/latest) 下载 ZIP，解压后把 Poement.app 拖入「应用程序」。
+
+应用使用本地临时签名，安装包没有 Developer ID 签名，未经 Apple 公证。若系统无法验证开发者，请核对下载来源与同版 SHA256SUMS.txt，确认信任后参阅 [Apple 的打开说明](https://support.apple.com/zh-cn/102445)。
+
+Double-click the universal PKG, follow Installer, then open Poement from Applications. The installer is unsigned and not notarized. A ZIP is also available.
+
+#### 导入字体 / Import fonts
+
+在「外观与排版 → 字体风格 → 导入字体…」选择 TTF、OTF、TTC 或 OTC 文件。导入后自动应用，集合中的其他字重可在同一菜单中选择。切回内置字体即可恢复原风格。字体副本保存在 `~/Library/Application Support/PianKeShi/Fonts/`，仅供本应用加载。退出后移除对应文件即可删除字体，缺失时自动回退。
+
+Choose **Appearance & Layout → Typeface → Import Font…**. Fonts are copied locally for Poement only. Select a built-in typeface to switch back.
 
 ### 方式二：从源码一键编译
 
@@ -71,6 +77,7 @@ open build/Poement.app
 ```bash
 ./build.sh --install             # 编译并安装到 /Applications/Poement.app
 ./build.sh --universal           # 构建 arm64 + x86_64 通用二进制
+./build.sh --universal --pkg     # 生成双击安装包
 ./build.sh --universal --zip     # 构建通用二进制并打包 build/Poement-macos-universal.zip
 ```
 
@@ -91,7 +98,7 @@ open build/Poement.app
 
 ### 添加私人诗歌
 
-1. **界面录入（推荐）**：点击菜单栏书本图标 → **添加私人诗…**，填写诗名、作者、年代与正文保存即可立即展示。
+1. **界面录入（推荐）**：点击菜单栏印章图标 → **添加私人诗…**，填写诗名、作者、年代与正文保存即可立即展示。
 2. **手动编辑 JSON**：在菜单栏点击 **打开诗库文件夹**，编辑 `my-poems.json`（参考 [`data/my-poems.example.json`](data/my-poems.example.json)）。保存后应用会自动监听文件变更并热重载。
 
 > 英文诗及外国诗支持可选的 `translation` 与 `parallelLines` 字段，详见 [`data/public-poems.json`](data/public-poems.json) 中的条目格式。
@@ -133,7 +140,7 @@ open build/Poement.app
 │   ├── 外国诗歌目录.md          # 300 首外国诗目录与来源锚点
 │   └── 诗歌目录.md              # 公版近现代诗扩充目录
 ├── .github/workflows/build.yml  # GitHub Actions 自动编译、自测与发版
-├── build.sh                     # 一键编译、生成图标、签名与打包脚本
+├── build.sh                     # 一键编译、复制图标、签名与打包脚本
 ├── LICENSE                      # MIT License
 └── THIRD-PARTY-NOTICES.txt      # 第三方诗词来源与许可声明
 ```
