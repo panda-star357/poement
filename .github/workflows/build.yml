@@ -33,7 +33,9 @@ jobs:
           pkgutil --expand-full Poement-macos-universal.pkg expanded
           app=expanded/Payload/Poement.app
           codesign --verify --deep --strict "$app"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Poement"
+          archs="$(lipo -archs "$app/Contents/MacOS/Poement")"
+          grep -qw arm64 <<< "$archs"
+          grep -qw x86_64 <<< "$archs"
           diff -r Poement.app "$app"
           test -z "$(find "$app" \( -name my-poems.json -o -name settings.json -o -name favorites.json -o -name reading-state.json -o -iname '*.tt[fc]' -o -iname '*.ot[fc]' \))"
           shasum -a 256 Poement-macos-universal.{pkg,zip} > SHA256SUMS.txt
