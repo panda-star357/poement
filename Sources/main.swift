@@ -29,11 +29,13 @@ private func runSelfTest() -> Int32 {
     final class SelfTestStageBox: @unchecked Sendable {
         private let lock = NSLock()
         private var stage = "init"
+        private var detail = ""
         private var finished = false
 
-        func set(_ value: String) {
+        func set(_ value: String, detail detailText: String) {
             lock.lock()
             stage = value
+            detail = detailText
             lock.unlock()
         }
 
@@ -43,20 +45,20 @@ private func runSelfTest() -> Int32 {
             lock.unlock()
         }
 
-        func activeStageIfTimedOut() -> String? {
+        func activeStageIfTimedOut() -> (stage: String, detail: String)? {
             lock.lock()
             defer { lock.unlock() }
-            return finished ? nil : stage
+            return finished ? nil : (stage, detail)
         }
     }
 
     let stageBox = SelfTestStageBox()
-    func setStage(_ stage: String) {
-        stageBox.set(stage)
+    func setStage(_ stage: String, detail: String = "") {
+        stageBox.set(stage, detail: detail)
     }
     DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 45.0) {
-        if let stage = stageBox.activeStageIfTimedOut() {
-            print("SELF-TEST TIMEOUT at stage=\(stage)")
+        if let info = stageBox.activeStageIfTimedOut() {
+            print("::error::SELF-TEST TIMEOUT at stage=\(info.stage) detail=\(info.detail)")
             _exit(2)
         }
     }
@@ -590,9 +592,46 @@ private func runSelfTest() -> Int32 {
         guard assertCheck(m >= 1.0 && m <= 1.45, "seasonal multiplier out of bounds: \(m)") else { return 1 }
     }
 
-    // Regression 1: All vertical-eligible poems across 3 fonts × 2 minimal modes × 2 favorite states (~3,096 combos)
+    // Regression 1: Vertical-eligible poems across 3 fonts × 2 minimal modes × 2 favorite states
+    // Full 258-poem matrix locally (~3,096 layouts); deterministic 16-poem stratified sample in CI (192 layouts).
     setStage("phase6-vertical-matrix")
-    let verticalPoems = engine.publicPoems.filter { $0.isVerticalEligible }
+    let allVerticalPoems = engine.publicPoems.filter { $0.isVerticalEligible }
+    let verticalPoems: [NormalizedPoem]
+    if ProcessInfo.processInfo.environment["CI"] != nil {
+        let stripPunct = CharacterSet(charactersIn: "，。！？、；：（）《》“”‘’[]【】〔〕「」『』,.!?;:-·・")
+        func verticalShape(_ p: NormalizedPoem) -> (lines: Int, chars: Int) {
+            let lines = p.displayBodyText().components(separatedBy: CharacterSet.newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            let first = lines.first ?? ""
+            let charCount = first.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) && !stripPunct.contains($0) }.count
+            return (lines.count, charCount)
+        }
+        var picked: [NormalizedPoem] = []
+        var pickedKeys = Set<String>()
+        func addIfMissing(_ p: NormalizedPoem) {
+            if pickedKeys.insert(p.key).inserted {
+                picked.append(p)
+            }
+        }
+        for pinnedID in ["li-bai-jing-ye-si", "cp-a1001b0479cf86dc7342"] {
+            if let p = allVerticalPoems.first(where: { $0.id == pinnedID }) {
+                addIfMissing(p)
+            }
+        }
+        for shape in [(4, 5), (4, 7), (8, 5), (8, 7)] {
+            var bucketCount = picked.filter { verticalShape($0) == shape }.count
+            for p in allVerticalPoems where bucketCount < 4 {
+                if verticalShape(p) == shape && !pickedKeys.contains(p.key) {
+                    addIfMissing(p)
+                    bucketCount += 1
+                }
+            }
+        }
+        verticalPoems = Array(picked.prefix(16))
+    } else {
+        verticalPoems = allVerticalPoems
+    }
     var verticalChecks = 0
     for fs in FontStyle.allCases {
         var testSet = settings
@@ -602,6 +641,7 @@ private func runSelfTest() -> Int32 {
         for minMode in [false, true] {
             for fav in [false, true] {
                 for vp in verticalPoems {
+                    setStage("phase6-vertical-matrix", detail: "font=\(fs.rawValue) min=\(minMode) fav=\(fav) idx=\(verticalChecks) id=\(vp.id)")
                     var ok = false
                     autoreleasepool {
                         let layout = VerticalPoemLayout.build(
