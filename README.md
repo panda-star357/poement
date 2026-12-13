@@ -1,5 +1,7 @@
 # Poement · 片刻 · 诗
 
+**简体中文** · [English](README.en.md)
+
 A quiet, offline poetry reader for your Mac desktop. Built with Swift and AppKit. Choose English or Simplified Chinese in System Settings → General → Language & Region → Applications. The interface language does not change the poems or translations.
 
 **Download:** [DMG](https://github.com/panda-star357/poement/releases/latest/download/Poement-macos-universal.dmg) · [Homebrew](#方式二homebrew) · [Bilingual install guide](docs/INSTALL.md)
