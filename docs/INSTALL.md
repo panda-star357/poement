@@ -65,7 +65,7 @@ shasum -a 256 -c SHA256SUMS.txt
 
 ### 检查更新
 
-点击菜单栏的红色印章，选择「检查更新…」。Poement 会读取 GitHub 上最新的正式版本：
+点击菜单栏的红色印章，选择「关于 Poement → 检查更新…」。Poement 会读取 GitHub 上最新的正式版本：
 
 - 如果已有新版本，可直接下载 DMG，或打开发布页查看更新内容。
 - 如果已经是最新版本，会显示当前版本号。
@@ -145,7 +145,7 @@ shasum -a 256 -c SHA256SUMS.txt
 
 ### Check for updates
 
-Click the red seal in the menu bar and choose **Check for Updates…**. Poement reads the latest published release from GitHub:
+Click the red seal in the menu bar and choose **About Poement → Check for Updates…**. Poement reads the latest published release from GitHub:
 
 - If a newer version exists, download the DMG directly or open the release page for notes.
 - If you are current, the alert shows your version.

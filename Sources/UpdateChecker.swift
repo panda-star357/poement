@@ -132,6 +132,7 @@ enum UpdateChecker {
                 completion(.failure(UpdateCheckError.invalidPayload))
             }
         }.resume()
+        session.finishTasksAndInvalidate()
     }
 
     /// Compares dotted versions numerically. A release without a suffix is newer

@@ -150,13 +150,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(headerItem)
         }
 
-        let scopeDesc = (s.scope == .author && !(s.pinnedAuthor ?? "").isEmpty)
-            ? localized("仅轮播：%@", String(describing: s.pinnedAuthor!))
-            : s.scope.displayName
-        let infoItem = NSMenuItem(title: localized("当前范围：%@（%@ 首）", String(describing: scopeDesc), String(describing: poolCount)), action: nil, keyEquivalent: "")
-        infoItem.isEnabled = false
-        menu.addItem(infoItem)
-
         if let pinNote = engine.pinStatusText {
             let pinInfo = NSMenuItem(title: "📌 \(pinNote)", action: nil, keyEquivalent: "")
             pinInfo.isEnabled = false
@@ -220,6 +213,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         browserItem.target = self
         menu.addItem(browserItem)
 
+        // Consolidated Rotation & Scope submenu
+        let rotationRootMenu = NSMenu()
+        let scopeDesc = (s.scope == .author && !(s.pinnedAuthor ?? "").isEmpty)
+            ? localized("仅轮播：%@", String(describing: s.pinnedAuthor!))
+            : s.scope.displayName
+        let infoItem = NSMenuItem(title: localized("当前范围：%@（%@ 首）", String(describing: scopeDesc), String(describing: poolCount)), action: nil, keyEquivalent: "")
+        infoItem.isEnabled = false
+        rotationRootMenu.addItem(infoItem)
+        rotationRootMenu.addItem(.separator())
+
         // Scope submenu
         let scopeMenu = NSMenu()
         for scope in PoemScope.menuCases {
@@ -239,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let scopeRoot = NSMenuItem(title: localized("诗库范围"), action: nil, keyEquivalent: "")
         scopeRoot.submenu = scopeMenu
-        menu.addItem(scopeRoot)
+        rotationRootMenu.addItem(scopeRoot)
 
         // Rotation strategy submenu
         let strategyMenu = NSMenu()
@@ -278,7 +281,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let strategyRoot = NSMenuItem(title: localized("轮播策略"), action: nil, keyEquivalent: "")
         strategyRoot.submenu = strategyMenu
-        menu.addItem(strategyRoot)
+        rotationRootMenu.addItem(strategyRoot)
+
+        // Interval submenu
+        let intervalMenu = NSMenu()
+        for mins in [1.0, 3.0, 5.0, 15.0, 30.0, 60.0] {
+            let item = NSMenuItem(title: localized("每 %@ 分钟", String(describing: Int(mins))), action: #selector(actionSelectInterval(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mins
+            item.state = (!s.paused && abs(s.intervalMinutes - mins) < 0.1) ? .on : .off
+            intervalMenu.addItem(item)
+        }
+        let intervalRoot = NSMenuItem(title: localized("轮播间隔"), action: nil, keyEquivalent: "")
+        intervalRoot.submenu = intervalMenu
+        rotationRootMenu.addItem(intervalRoot)
+
+        rotationRootMenu.addItem(.separator())
+        let pauseItem = NSMenuItem(title: localized("暂停自动换诗"), action: #selector(actionTogglePaused), keyEquivalent: "")
+        pauseItem.target = self
+        pauseItem.state = s.paused ? .on : .off
+        rotationRootMenu.addItem(pauseItem)
+
+        let rotationRoot = NSMenuItem(title: localized("轮播与范围"), action: nil, keyEquivalent: "")
+        rotationRoot.submenu = rotationRootMenu
+        menu.addItem(rotationRoot)
 
         // Appearance & Typography submenu
         let styleMenu = NSMenu()
@@ -304,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             fontStyleMenu.addItem(item)
         }
         fontStyleMenu.addItem(.separator())
-        for name in ImportedFonts.shared.names.sorted() {
+        for name in ImportedFonts.shared.sortedNames() {
             let title = NSFont(name: name, size: 18)?.displayName ?? name
             let item = NSMenuItem(title: title, action: #selector(selectImportedFont(_:)), keyEquivalent: "")
             item.target = self
@@ -315,6 +341,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let importItem = NSMenuItem(title: localized("导入字体…"), action: #selector(importFont), keyEquivalent: "")
         importItem.target = self
         fontStyleMenu.addItem(importItem)
+        if !ImportedFonts.shared.names.isEmpty {
+            let openFontsItem = NSMenuItem(title: localized("打开字体文件夹"), action: #selector(actionOpenFontsFolder), keyEquivalent: "")
+            openFontsItem.target = self
+            fontStyleMenu.addItem(openFontsItem)
+        }
         let fontStyleRoot = NSMenuItem(title: localized("字体风格"), action: nil, keyEquivalent: "")
         fontStyleRoot.submenu = fontStyleMenu
         styleMenu.addItem(fontStyleRoot)
@@ -370,56 +401,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.state = checked ? .on : .off
             styleMenu.addItem(item)
         }
+
+        styleMenu.addItem(.separator())
+        let dragInStyleItem = NSMenuItem(title: isUnlocked ? localized("锁定桌面位置") : localized("解锁拖动位置"), action: #selector(actionToggleUnlock), keyEquivalent: "")
+        dragInStyleItem.target = self
+        styleMenu.addItem(dragInStyleItem)
+
         let styleRoot = NSMenuItem(title: localized("外观与排版"), action: nil, keyEquivalent: "")
         styleRoot.submenu = styleMenu
         menu.addItem(styleRoot)
 
-        // Interval submenu
-        let intervalMenu = NSMenu()
-        for mins in [1.0, 3.0, 5.0, 15.0, 30.0, 60.0] {
-            let item = NSMenuItem(title: localized("每 %@ 分钟", String(describing: Int(mins))), action: #selector(actionSelectInterval(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mins
-            item.state = (!s.paused && abs(s.intervalMinutes - mins) < 0.1) ? .on : .off
-            intervalMenu.addItem(item)
+        if isUnlocked {
+            let lockTopItem = NSMenuItem(title: localized("锁定桌面位置"), action: #selector(actionToggleUnlock), keyEquivalent: "")
+            lockTopItem.target = self
+            menu.addItem(lockTopItem)
         }
-        intervalMenu.addItem(.separator())
-        let pauseItem = NSMenuItem(title: localized("暂停自动换诗"), action: #selector(actionTogglePaused), keyEquivalent: "")
-        pauseItem.target = self
-        pauseItem.state = s.paused ? .on : .off
-        intervalMenu.addItem(pauseItem)
-        let intervalRoot = NSMenuItem(title: localized("轮播间隔"), action: nil, keyEquivalent: "")
-        intervalRoot.submenu = intervalMenu
-        menu.addItem(intervalRoot)
 
-        menu.addItem(.separator())
-
-        let dragItem = NSMenuItem(title: isUnlocked ? localized("锁定桌面位置") : localized("解锁拖动位置"), action: #selector(actionToggleUnlock), keyEquivalent: "")
-        dragItem.target = self
-        menu.addItem(dragItem)
-
+        // Consolidated Library Management submenu
+        let libManageMenu = NSMenu()
         let addItem = NSMenuItem(title: localized("添加私人诗…"), action: #selector(actionAddPrivatePoem), keyEquivalent: "")
         addItem.target = self
-        menu.addItem(addItem)
+        libManageMenu.addItem(addItem)
 
         let reloadItem = NSMenuItem(title: localized("重新加载诗库"), action: #selector(actionReload), keyEquivalent: "r")
         reloadItem.target = self
-        menu.addItem(reloadItem)
+        libManageMenu.addItem(reloadItem)
 
         let openDirItem = NSMenuItem(title: localized("打开诗库文件夹"), action: #selector(actionOpenLibraryFolder), keyEquivalent: "")
         openDirItem.target = self
-        menu.addItem(openDirItem)
+        libManageMenu.addItem(openDirItem)
 
-        if engine.hasPrivateBackup {
-            let restoreMenuItem = NSMenuItem(title: localized("恢复最近私人库备份…"), action: #selector(actionRestorePrivateBackup), keyEquivalent: "")
-            restoreMenuItem.target = self
-            menu.addItem(restoreMenuItem)
+        let hasSnapshot = (lastPreRestoreSnapshotURL != nil || LibraryStore.latestPreRestoreSnapshot(in: engine.libraryDir) != nil)
+        if engine.hasPrivateBackup || hasSnapshot {
+            libManageMenu.addItem(.separator())
+            if engine.hasPrivateBackup {
+                let restoreMenuItem = NSMenuItem(title: localized("恢复最近私人库备份…"), action: #selector(actionRestorePrivateBackup), keyEquivalent: "")
+                restoreMenuItem.target = self
+                libManageMenu.addItem(restoreMenuItem)
+            }
+            if hasSnapshot {
+                let undoRestoreItem = NSMenuItem(title: localized("撤销上次备份恢复…"), action: #selector(actionUndoRestore), keyEquivalent: "")
+                undoRestoreItem.target = self
+                libManageMenu.addItem(undoRestoreItem)
+            }
         }
-        if lastPreRestoreSnapshotURL != nil || LibraryStore.latestPreRestoreSnapshot(in: engine.libraryDir) != nil {
-            let undoRestoreItem = NSMenuItem(title: localized("撤销上次备份恢复…"), action: #selector(actionUndoRestore), keyEquivalent: "")
-            undoRestoreItem.target = self
-            menu.addItem(undoRestoreItem)
-        }
+        let libManageRoot = NSMenuItem(title: localized("诗库管理"), action: nil, keyEquivalent: "")
+        libManageRoot.submenu = libManageMenu
+        menu.addItem(libManageRoot)
 
         menu.addItem(.separator())
 
@@ -430,21 +458,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launchItem.state = hasLaunch ? .on : .off
         menu.addItem(launchItem)
 
-        menu.addItem(.separator())
-
         let aboutItem = NSMenuItem(title: localized("关于 Poement"), action: #selector(actionShowAbout), keyEquivalent: "")
         aboutItem.target = self
         menu.addItem(aboutItem)
-
-        let updateItem = NSMenuItem(title: localized("检查更新…"), action: #selector(actionCheckForUpdates), keyEquivalent: "")
-        updateItem.target = self
-        menu.addItem(updateItem)
-
-        let guideItem = NSMenuItem(title: localized("安装与更新说明"), action: #selector(actionOpenInstallGuide), keyEquivalent: "")
-        guideItem.target = self
-        menu.addItem(guideItem)
-
-        menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: localized("退出「片刻 · 诗」"), action: #selector(actionQuit), keyEquivalent: "q")
         quitItem.target = self
@@ -626,18 +642,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyFont(nil, builtIn: fs)
     }
 
+    private func refreshOpenReadingWindows() {
+        fullReaderPanel?.refreshTypography(engine.settings, favorite: engine.isFavorite)
+        libraryBrowser?.refreshData(preserveSelection: true)
+    }
+
     private func applyFont(_ name: String?, builtIn: FontStyle? = nil) {
         engine.updateSettings {
             $0.importedFontName = name
             if let builtIn { $0.fontStyle = builtIn }
         }
-        fullReaderPanel?.refreshTypography(engine.settings, favorite: engine.isFavorite)
-        libraryBrowser?.refreshData(preserveSelection: true)
+        refreshOpenReadingWindows()
     }
 
     @objc private func selectImportedFont(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
         applyFont(name)
+    }
+
+    @objc private func actionOpenFontsFolder() {
+        let dir = ImportedFonts.shared.directory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
     }
 
     @objc private func importFont() {
@@ -660,6 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             s.fontSize = sz
             s.titleFontSize = sz + 2.0
         }
+        refreshOpenReadingWindows()
     }
 
     @objc private func actionSelectForeignMode(_ sender: NSMenuItem) {
@@ -669,6 +696,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             s.readingMode = (fm == .originalOnly) ? "original" : "zh-first"
             s.showTranslation = (fm != .originalOnly)
         }, advanceIfOutOfScope: true)
+        refreshOpenReadingWindows()
     }
 
     @objc private func actionSelectLongMode(_ sender: NSMenuItem) {
@@ -706,6 +734,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func actionToggleClassicalCentered() {
         engine.updateSettings { $0.classicalCentered.toggle() }
+        refreshOpenReadingWindows()
     }
 
     @objc private func actionToggleFadeTransition() {
@@ -859,10 +888,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(url)
     }
 
-    @objc private func actionOpenInstallGuide() {
-        openExternalURL(UpdateChecker.installGuideURL)
-    }
-
     @objc private func actionShowAbout() {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
@@ -874,12 +899,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             UpdateChecker.currentVersion()
         )
         alert.addButton(withTitle: localized("检查更新…"))
+        alert.addButton(withTitle: localized("安装与更新说明"))
         alert.addButton(withTitle: localized("GitHub 仓库"))
         alert.addButton(withTitle: localized("关闭"))
         switch alert.runModal() {
         case .alertFirstButtonReturn:
             actionCheckForUpdates()
         case .alertSecondButtonReturn:
+            openExternalURL(UpdateChecker.installGuideURL)
+        case .alertThirdButtonReturn:
             openExternalURL(UpdateChecker.repositoryURL)
         default:
             break

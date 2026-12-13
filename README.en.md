@@ -15,24 +15,25 @@ Poement makes **no network requests, has no account system, no telemetry, and no
 ## Highlights
 
 - **Native macOS installation**: a bilingual DMG drag-and-drop window with rice-paper texture, a red seal, and ink-wash mountains; a Homebrew Cask for one-command installs.
-- **In-app update check**: menu bar seal → **Check for Updates…**. Poement reads the latest published GitHub release only when you ask, then offers the DMG or the release page.
+- **In-app update check**: menu bar seal → **About Poement → Check for Updates…**. Poement reads the latest published GitHub release only when you ask, then offers the DMG or the release page.
 - **Native macOS icon**: rebuilt on the system icon grid — no gray halo, no stray details, consistent with system apps in the Dock, Launchpad, and Finder.
 - **Pure Swift / AppKit**: no Electron, Node.js, or Übersicht. A small native binary with a light memory footprint.
 - **2,448 public-domain poems** (initialized locally on first launch; works offline):
   - **Classical Chinese poetry (1,688)**: *Three Hundred Tang Poems*, *Three Hundred Song Ci Poems*, and dedicated selections from six major Song ci poets: Qin Guan, Su Shi, He Zhu, Zhou Bangyan, Jiang Kui, and Huang Tingjian.
   - **Modern Chinese poetry and prose poems (460)**: public-domain works by Xu Zhimo, Hu Shi, Dai Wangshu, Zhu Ziqing, Lu Xun, Wen Yiduo, Zhu Xiang, Liu Bannong, Lin Huiyin, and others.
-  - **Foreign poetry (300)**: 33 poets including Dickinson, Yeats, Frost, Whitman, Blake, Keats, Shelley, Wordsworth, and Tagore, with optional **line-by-line Chinese/English parallel text**.
+  - **Foreign poetry (300)**: 33 poets including Dickinson, Yeats, Frost, Whitman, Blake, Keats, Shelley, Wordsworth, and Tagore, with **line-by-line Bilingual**, **Chinese Translation Only**, and **Original Only** modes.
 - **Three desktop visual styles**:
-  - **Borderless Ink** (fully transparent): warm white text with a fine dark outline and a subtle shadow, readable on light and dark wallpapers.
+  - **Ink (Transparent)**: warm white text with a fine dark outline and a subtle shadow, readable on light and dark wallpapers.
   - **Frosted Glass**: native macOS `NSVisualEffectView` material.
   - **Warm Paper**: a rice-paper card with ink-toned typography.
-- **Built-in and custom fonts**: Songti, Kaiti, and PingFang; 15–24 px sizes; automatic width fitting for Chinese verse.
-- **Balanced rotation engine**: category balance and author balance are on by default, preventing a handful of authors from dominating while avoiding immediate repeats. Includes a 100-step history for Previous/Next.
+- **Native three-pane Library Browser** (`⌘O`): real-time search across titles, authors, poems, translations, eras, and tags; browse by category, author, Favorites, Recent, Unread, or Six Song Masters; show any poem on desktop or rotate a single author.
+- **Memory-aware rotation engine**: persists 300-poem dedup and 5-author dedup across restarts; weights authors by √N; supports equal categories, recommended weights (Private 40 · Classical 30 · Modern 15 · World 15), or custom category weights, plus a 100-step Previous/Next history.
 - **Thoughtful interaction**:
-  - A persistent menu bar control for scope, appearance, typeface, size, interval, launch at login, and more.
-  - Hover over the desktop poem card for a quick capsule: Previous / Next / Favorite / Copy.
-  - Unlock the card to drag it anywhere; the position is remembered.
-  - An **Add Private Poem…** panel with live reload of the local private library.
+  - Streamlined menu bar controls (**Rotation & Scope**, **Appearance & Layout**, **Library Management**, **Open at Login**, **About Poement**).
+  - Auto-pauses rotation while hovering or scrolling; hover capsule for Previous / Next / Favorite / Copy Full Poem.
+  - Long-poem desktop excerpt or scroll mode with a dedicated full-poem reader window, centered classical layout, gentle fade transitions, and temporary pinning (15/30/60 min, until tomorrow, or until unpinned).
+  - Unlock to drag the card anywhere; coordinates are remembered across restarts.
+  - **Add Poem…** panel with JSON validation, automatic private library backups, pre-restore snapshot undo, and live file-watch reloading.
 
 ---
 
@@ -81,7 +82,7 @@ The app uses an ad-hoc signature. The installer has no Developer ID signature an
 
 #### Import fonts
 
-Choose **Appearance & Layout → Typeface → Import Font…** and select a TTF, OTF, TTC, or OTC file. The font is applied immediately; other weights in the same family appear in the same menu. Select a built-in typeface to switch back. Font copies live in `~/Library/Application Support/PianKeShi/Fonts/` and are loaded only by Poement. Remove the file after quitting the app to delete it; a missing file falls back automatically.
+Choose **Appearance & Layout → Typeface → Import Font…** and select a TTF, OTF, TTC, or OTC file. The font is applied immediately; other weights in the same family appear in the same menu. Select a built-in typeface to switch back. Font copies live in `~/Library/Application Support/PianKeShi/Fonts/` with readable name prefixes and are loaded only by Poement. Use **Appearance & Layout → Typeface → Show Fonts Folder in Finder** and remove the file after quitting to delete a font; a missing file falls back automatically.
 
 ### Option 4: Build from source
 
@@ -110,7 +111,7 @@ Other build options:
 
 ## Check for updates
 
-Click the red seal in the menu bar and choose **Check for Updates…**. Poement reads the latest published GitHub release and shows one of these results:
+Click the red seal in the menu bar and choose **About Poement → Check for Updates…**. Poement reads the latest published GitHub release and shows one of these results:
 
 - **New version**: download the DMG directly or open the release page for notes.
 - **Up to date**: show the current version number.
@@ -130,13 +131,16 @@ On first launch, Poement copies its bundled public-domain library into your user
 ├── my-poems.json                # your private library (starts as [])
 ├── settings.json                # appearance, typeface, rotation, position
 ├── favorites.json               # favorites
+├── reading-state.json           # recent history, 300-poem dedup, pin state
+├── backups/                     # automatic private backups & pre-restore snapshots
+├── Fonts/                       # imported custom fonts (app-local)
 └── THIRD-PARTY-NOTICES.txt      # sources and licenses
 ```
 
 ### Add private poems
 
-1. **In the app (recommended)**: menu bar seal → **Add Private Poem…**, fill in title, author, era, and body, then save. The poem appears immediately.
-2. **Edit JSON**: menu bar → **Open Library Folder**, then edit `my-poems.json` (see [`data/my-poems.example.json`](data/my-poems.example.json)). Poement watches the file and reloads it automatically.
+1. **In the app (recommended)**: menu bar seal → **Library Management → Add Poem…**, fill in title, author, era, and body, then save. The poem appears immediately.
+2. **Edit JSON**: menu bar → **Library Management → Show Library in Finder**, then edit `my-poems.json` (see [`data/my-poems.example.json`](data/my-poems.example.json)). Poement watches the file and reloads it automatically.
 
 > Foreign poems support optional `translation` and `parallelLines` fields. See entries in [`data/public-poems.json`](data/public-poems.json) for the schema.
 

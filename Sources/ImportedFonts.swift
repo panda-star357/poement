@@ -41,14 +41,35 @@ final class ImportedFonts {
         return valid
     }
 
+    func sortedNames() -> [String] {
+        names.sorted { lhs, rhs in
+            let lDisp = NSFont(name: lhs, size: 18)?.displayName ?? lhs
+            let rDisp = NSFont(name: rhs, size: 18)?.displayName ?? rhs
+            let cmp = lDisp.localizedCaseInsensitiveCompare(rDisp)
+            return cmp == .orderedSame ? (lhs < rhs) : (cmp == .orderedAscending)
+        }
+    }
+
     func add(_ source: URL) throws -> String {
         let ext = source.pathExtension.lowercased()
         guard Self.extensions.contains(ext), try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
             else { throw FontError.invalid }
+        guard let sourceFaces = CTFontManagerCreateFontDescriptorsFromURL(source as CFURL) as? [CTFontDescriptor],
+              !sourceFaces.isEmpty else { throw FontError.invalid }
+        let sourceNames = sourceFaces.compactMap { CTFontDescriptorCopyAttribute($0, kCTFontNameAttribute) as? String }
+        guard !sourceNames.isEmpty else { throw FontError.invalid }
+        let preferredName = sourceNames.first { $0.lowercased().hasSuffix("regular") } ?? sourceNames[0]
+
         let data = try Data(contentsOf: source, options: .mappedIfSafe)
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let rawStem = String(preferredName.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }.prefix(48))
+        let stem = rawStem.isEmpty ? "font" : rawStem
+        let shortHash = String(digest.prefix(8))
+
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(digest).appendingPathExtension(ext)
+        let legacyURL = directory.appendingPathComponent(digest).appendingPathExtension(ext)
+        let preferredURL = directory.appendingPathComponent("\(stem)-\(shortHash)").appendingPathExtension(ext)
+        let url = fm.fileExists(atPath: legacyURL.path) ? legacyURL : preferredURL
         let exists = fm.fileExists(atPath: url.path)
         if !exists { try data.write(to: url, options: .atomic) }
         do {

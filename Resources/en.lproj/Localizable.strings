@@ -99,6 +99,9 @@
 "我的收藏" = "Favorites";
 "打开诗库…" = "Open Library…";
 "打开诗库文件夹" = "Show Library in Finder";
+"打开字体文件夹" = "Show Fonts Folder in Finder";
+"诗库管理" = "Library Management";
+"轮播与范围" = "Rotation & Scope";
 "拖动调整位置（右键或菜单锁定）" = "Drag to move. Right-click to lock.";
 "按作者浏览" = "Authors";
 "按分类权重抽选" = "Use Category Weights";
@@ -181,7 +184,6 @@
 "关于 Poement" = "About Poement";
 "安装与更新说明" = "Installation & Update Guide";
 "正在检查更新…" = "Checking for updates…";
-"版本 %@" = "Version %@";
 "版本 %@\nA poem. A moment.\n\n© 2026 Poement Contributors · MIT License\n\nPoement 仅在您主动检查更新时访问 GitHub。" = "Version %@\nA poem. A moment.\n\n© 2026 Poement Contributors · MIT License\n\nPoement only contacts GitHub when you ask it to check for updates.";
 "GitHub 仓库" = "GitHub Repository";
 "好" = "OK";
