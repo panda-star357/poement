@@ -1,4 +1,10 @@
-# 片刻 · 诗（PianKeShi）
+# Poement · 片刻 · 诗
+
+A quiet, offline poetry reader for your Mac desktop. Built with Swift and AppKit. Choose English or Simplified Chinese in System Settings → General → Language & Region → Applications. The interface language does not change the poems or translations.
+
+**界面语言**可在「系统设置 → 通用 → 语言与地区 → 应用程序」为 Poement 单独选择简体中文或英语，重新打开应用生效。诗歌原文和译文设置独立保留。
+
+原名 PianKeShi。为兼容旧版，继续使用原数据目录和应用标识。升级时请先退出旧版，原先开启登录启动的用户请先在旧版关闭，再在新版重新开启。
 
 一款安静、轻量的 **macOS 原生桌面读诗应用**（Swift / AppKit）。
 
@@ -39,40 +45,40 @@
 
 ### 方式一：下载预编译版本（Releases）
 
-1. 前往本仓库的 **Releases** 页面下载 `PianKeShi-macos-universal.zip`。
-2. 解压得到 `PianKeShi.app`，拖入 `/Applications`（应用程序）文件夹。
-3. 首次打开若 macOS 提示未公证开发者：在「访达」中右键点击 `PianKeShi.app` → **打开**，或在终端执行：
+1. 前往本仓库的 **Releases** 页面下载对应版本。历史版本 v1.0.0 仍使用原名 PianKeShi。下列 Poement 文件名适用于改名后的构建。
+2. 解压得到 `Poement.app`，拖入 `/Applications`（应用程序）文件夹。
+3. 首次打开若 macOS 提示未公证开发者：在「访达」中右键点击 `Poement.app` → **打开**，或在终端执行：
    ```bash
-   xattr -dr com.apple.quarantine /Applications/PianKeShi.app
-   open /Applications/PianKeShi.app
+   xattr -dr com.apple.quarantine /Applications/Poement.app
+   open /Applications/Poement.app
    ```
 
 ### 方式二：从源码一键编译
 
 ```bash
-git clone https://github.com/panda-star357/pian-ke-shi.git
-cd pian-ke-shi
+git clone https://github.com/panda-star357/poement.git
+cd poement
 
-# 编译当前架构版本（输出到 build/PianKeShi.app）
+# 编译当前架构版本（输出到 build/Poement.app）
 ./build.sh
 
 # 直接运行
-open build/PianKeShi.app
+open build/Poement.app
 ```
 
 其他构建选项：
 
 ```bash
-./build.sh --install             # 编译并安装到 /Applications/PianKeShi.app
+./build.sh --install             # 编译并安装到 /Applications/Poement.app
 ./build.sh --universal           # 构建 arm64 + x86_64 通用二进制
-./build.sh --universal --zip     # 构建通用二进制并打包 build/PianKeShi-macos-universal.zip
+./build.sh --universal --zip     # 构建通用二进制并打包 build/Poement-macos-universal.zip
 ```
 
 ---
 
 ## 本地数据与私人诗库
 
-首次启动 `PianKeShi.app` 时，应用会自动将内置公版诗库复制到你的用户目录：
+首次启动 `Poement.app` 时，应用会自动将内置公版诗库复制到你的用户目录：
 
 ```text
 ~/Library/Application Support/PianKeShi/
@@ -98,10 +104,10 @@ open build/PianKeShi.app
 
 ```bash
 # 校验诗库 schema、逐行对照一致性、列宽计算、历史回退及 5,000 次均衡抽选分布
-./build/PianKeShi.app/Contents/MacOS/PianKeShi --self-test --library-dir ./data
+./build/Poement.app/Contents/MacOS/Poement --self-test --library-dir ./data
 
 # 在图形会话中实测三种视觉主题与字体渲染像素及内存占用（RSS）
-./build/PianKeShi.app/Contents/MacOS/PianKeShi --smoke-test --library-dir ./data
+./build/Poement.app/Contents/MacOS/Poement --smoke-test --library-dir ./data
 ```
 
 ---

@@ -18,7 +18,7 @@ final class AddPoemPanel: NSPanel {
             backing: .buffered,
             defer: false
         )
-        title = "添加私人诗歌"
+        title = localized("添加私人诗歌")
         isFloatingPanel = true
         hidesOnDeactivate = false
         center()
@@ -37,22 +37,22 @@ final class AddPoemPanel: NSPanel {
             root.addSubview(lbl)
         }
 
-        addLabel("诗名 *", frame: NSRect(x: 24, y: 378, width: 80, height: 16))
+        addLabel(localized("诗名 *"), frame: NSRect(x: 24, y: 378, width: 80, height: 16))
         titleField.frame = NSRect(x: 24, y: 350, width: 392, height: 24)
-        titleField.placeholderString = "例如：面朝大海，春暖花开"
+        titleField.placeholderString = localized("例如：面朝大海，春暖花开")
         root.addSubview(titleField)
 
-        addLabel("作者 *", frame: NSRect(x: 24, y: 320, width: 180, height: 16))
+        addLabel(localized("作者 *"), frame: NSRect(x: 24, y: 320, width: 180, height: 16))
         authorField.frame = NSRect(x: 24, y: 292, width: 220, height: 24)
-        authorField.placeholderString = "例如：海子"
+        authorField.placeholderString = localized("例如：海子")
         root.addSubview(authorField)
 
-        addLabel("年代（可选）", frame: NSRect(x: 258, y: 320, width: 158, height: 16))
+        addLabel(localized("年代（可选）"), frame: NSRect(x: 258, y: 320, width: 158, height: 16))
         eraField.frame = NSRect(x: 258, y: 292, width: 158, height: 24)
-        eraField.placeholderString = "默认：当代"
+        eraField.placeholderString = localized("默认：当代")
         root.addSubview(eraField)
 
-        addLabel("正文 *（支持空行分节）", frame: NSRect(x: 24, y: 262, width: 392, height: 16))
+        addLabel(localized("正文 *（支持空行分节）"), frame: NSRect(x: 24, y: 262, width: 392, height: 16))
         bodyScroll.frame = NSRect(x: 24, y: 66, width: 392, height: 190)
         bodyScroll.borderType = .bezelBorder
         bodyScroll.hasVerticalScroller = true
@@ -70,13 +70,13 @@ final class AddPoemPanel: NSPanel {
         statusLabel.textColor = .systemRed
         root.addSubview(statusLabel)
 
-        let cancelBtn = NSButton(title: "取消", target: self, action: #selector(cancelPanelAction))
+        let cancelBtn = NSButton(title: localized("取消"), target: self, action: #selector(cancelPanelAction))
         cancelBtn.frame = NSRect(x: 244, y: 18, width: 72, height: 30)
         cancelBtn.bezelStyle = .rounded
         cancelBtn.keyEquivalent = "\u{1b}"
         root.addSubview(cancelBtn)
 
-        let saveBtn = NSButton(title: "保存到私人诗库", target: self, action: #selector(savePoemAction))
+        let saveBtn = NSButton(title: localized("保存到私人诗库"), target: self, action: #selector(savePoemAction))
         saveBtn.frame = NSRect(x: 322, y: 18, width: 96, height: 30)
         saveBtn.bezelStyle = .rounded
         saveBtn.keyEquivalent = "\r"
@@ -101,7 +101,7 @@ final class AddPoemPanel: NSPanel {
         let body = bodyTextView.string.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !t.isEmpty, !a.isEmpty, !body.isEmpty else {
-            statusLabel.stringValue = "请填写诗名、作者与正文。"
+            statusLabel.stringValue = localized("请填写诗名、作者与正文。")
             return
         }
         guard let onSave else { return }

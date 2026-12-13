@@ -46,9 +46,9 @@ enum VisualTheme: String, Codable, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .transparent: return "无框浮墨（纯透明）"
-        case .frostedGlass: return "轻雾磨砂（玻璃卡片）"
-        case .warmPaper: return "素笺宣纸（米黄纸卡）"
+        case .transparent: return localized("无框浮墨（纯透明）")
+        case .frostedGlass: return localized("轻雾磨砂（玻璃卡片）")
+        case .warmPaper: return localized("素笺宣纸（米黄纸卡）")
         }
     }
 }
@@ -60,9 +60,9 @@ enum FontStyle: String, Codable, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .songti: return "宋体书卷"
-        case .kaiti: return "楷体雅韵"
-        case .pingfang: return "苹方极简"
+        case .songti: return localized("宋体书卷")
+        case .kaiti: return localized("楷体雅韵")
+        case .pingfang: return localized("苹方极简")
         }
     }
 }
@@ -78,13 +78,13 @@ enum PoemScope: String, Codable, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .all: return "全部混排"
-        case .modernAndContemporary: return "现当代诗（全部）"
-        case .privateOnly: return "私人现当代库"
-        case .classical: return "古典诗词（全部）"
-        case .songCiMasters: return "宋词六大家（苏/秦/贺/周/姜/黄）"
-        case .foreign: return "外国诗"
-        case .favorites: return "仅看收藏"
+        case .all: return localized("全部混排")
+        case .modernAndContemporary: return localized("现当代诗（全部）")
+        case .privateOnly: return localized("私人现当代库")
+        case .classical: return localized("古典诗词（全部）")
+        case .songCiMasters: return localized("宋词六大家（苏/秦/贺/周/姜/黄）")
+        case .foreign: return localized("外国诗")
+        case .favorites: return localized("仅看收藏")
         }
     }
 }
@@ -298,15 +298,15 @@ enum LibraryError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidArray(let name):
-            return "\(name) 必须是 JSON 数组"
+            return localized("%@ 必须是 JSON 数组", String(describing: name))
         case .missingFields(let name, let idx):
-            return "\(name) 第 \(idx) 条缺少有效的 title、author 或 text"
+            return localized("%@ 第 %@ 条缺少有效的 title、author 或 text", String(describing: name), String(describing: idx))
         case .duplicateID(let name, let id):
-            return "\(name) 存在重复 id：\(id)"
+            return localized("%@ 存在重复 id：%@", String(describing: name), String(describing: id))
         case .invalidParallelLines(let name, let idx):
-            return "\(name) 第 \(idx) 条的 parallelLines 无效"
+            return localized("%@ 第 %@ 条的 parallelLines 无效", String(describing: name), String(describing: idx))
         case .parallelMismatch(let name, let idx):
-            return "\(name) 第 \(idx) 条的逐行对照与原文或译文不一致"
+            return localized("%@ 第 %@ 条的逐行对照与原文或译文不一致", String(describing: name), String(describing: idx))
         }
     }
 }
@@ -358,7 +358,7 @@ final class LibraryStore {
                 try "[]\n".data(using: .utf8)?.write(to: ownPrivate, options: .atomic)
             }
         } catch {
-            NSLog("PianKeShi bootstrapLibraryIfNeeded error: %@", error.localizedDescription)
+            NSLog("Poement bootstrapLibraryIfNeeded error: %@", error.localizedDescription)
         }
     }
 
@@ -426,7 +426,7 @@ final class LibraryStore {
             let data = try encoder.encode(settings.clamped())
             try atomicWrite(data: data, to: settingsURL)
         } catch {
-            NSLog("PianKeShi saveSettings error: %@", error.localizedDescription)
+            NSLog("Poement saveSettings error: %@", error.localizedDescription)
         }
     }
 
@@ -446,7 +446,7 @@ final class LibraryStore {
             let data = try encoder.encode(record)
             try atomicWrite(data: data, to: favoritesURL)
         } catch {
-            NSLog("PianKeShi saveFavoritesRecord error: %@", error.localizedDescription)
+            NSLog("Poement saveFavoritesRecord error: %@", error.localizedDescription)
         }
     }
 

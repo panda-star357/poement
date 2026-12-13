@@ -281,7 +281,7 @@ enum PoemAttributedBuilder {
         let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         let para = NSMutableParagraphStyle()
         para.lineSpacing = 0
-        return NSAttributedString(string: "片刻 · 诗", attributes: [
+        return NSAttributedString(string: localized("片刻 · 诗"), attributes: [
             .font: font,
             .foregroundColor: palette.secondary,
             .kern: 3.2,

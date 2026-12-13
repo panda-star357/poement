@@ -109,7 +109,7 @@ private func runSmokeTest() -> Int32 {
 
     let window = DesktopPoemWindow()
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    statusItem.button?.image = NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: "片刻 · 诗")
+    statusItem.button?.image = NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: localized("片刻 · 诗"))
 
     let cases: [(NormalizedPoem, VisualTheme, FontStyle)] = [
         (sPoem, .transparent, .songti),

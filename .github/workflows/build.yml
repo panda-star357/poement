@@ -25,17 +25,17 @@ jobs:
 
       - name: Run Self-Test (Clean Public Library)
         run: |
-          ./build/PianKeShi.app/Contents/MacOS/PianKeShi --self-test --library-dir ./data
+          ./build/Poement.app/Contents/MacOS/Poement --self-test --library-dir ./data
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PianKeShi-macos-universal
-          path: build/PianKeShi-macos-universal.zip
+          name: Poement-macos-universal
+          path: build/Poement-macos-universal.zip
 
       - name: Create GitHub Release (on version tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: build/PianKeShi-macos-universal.zip
+          files: build/Poement-macos-universal.zip
           generate_release_notes: true

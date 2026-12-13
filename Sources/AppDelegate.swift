@@ -29,10 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            let img = NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: "片刻 · 诗")
+            let img = NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: localized("片刻 · 诗"))
             img?.isTemplate = true
             button.image = img
-            button.toolTip = "片刻 · 诗"
+            button.toolTip = localized("片刻 · 诗")
         }
 
         menu.delegate = self
@@ -82,31 +82,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let cur {
             let titleText = cur.localizedTitle(readingMode: s.readingMode)
             let authorText = cur.localizedAuthor(readingMode: s.readingMode)
-            let headerItem = NSMenuItem(title: "《\(titleText)》 · \(authorText)", action: nil, keyEquivalent: "")
+            let headerItem = NSMenuItem(title: localized("《%@》 · %@", String(describing: titleText), String(describing: authorText)), action: nil, keyEquivalent: "")
             headerItem.isEnabled = false
             menu.addItem(headerItem)
         }
-        let infoItem = NSMenuItem(title: "当前范围：\(s.scope.displayName)（\(poolCount) 首）", action: nil, keyEquivalent: "")
+        let infoItem = NSMenuItem(title: localized("当前范围：%@（%@ 首）", String(describing: s.scope.displayName), String(describing: poolCount)), action: nil, keyEquivalent: "")
         infoItem.isEnabled = false
         menu.addItem(infoItem)
         menu.addItem(.separator())
 
-        let nextItem = NSMenuItem(title: "下一首", action: #selector(actionNext), keyEquivalent: "n")
+        let nextItem = NSMenuItem(title: localized("下一首"), action: #selector(actionNext), keyEquivalent: "n")
         nextItem.target = self
         menu.addItem(nextItem)
 
-        let prevItem = NSMenuItem(title: "上一首", action: #selector(actionPrevious), keyEquivalent: "p")
+        let prevItem = NSMenuItem(title: localized("上一首"), action: #selector(actionPrevious), keyEquivalent: "p")
         prevItem.target = self
         prevItem.isEnabled = engine.canGoPrevious
         menu.addItem(prevItem)
 
         let isFav = engine.isFavorite(cur)
-        let favItem = NSMenuItem(title: isFav ? "取消收藏" : "收藏此诗", action: #selector(actionToggleFavorite), keyEquivalent: "f")
+        let favItem = NSMenuItem(title: isFav ? localized("取消收藏") : localized("收藏此诗"), action: #selector(actionToggleFavorite), keyEquivalent: "f")
         favItem.target = self
         favItem.isEnabled = (cur != nil)
         menu.addItem(favItem)
 
-        let copyItem = NSMenuItem(title: "复制全文", action: #selector(actionCopy), keyEquivalent: "c")
+        let copyItem = NSMenuItem(title: localized("复制全文"), action: #selector(actionCopy), keyEquivalent: "c")
         copyItem.target = self
         copyItem.isEnabled = (cur != nil)
         menu.addItem(copyItem)
@@ -117,13 +117,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let scopeMenu = NSMenu()
         for scope in PoemScope.allCases {
             let cnt = engine.count(for: scope)
-            let item = NSMenuItem(title: "\(scope.displayName)（\(cnt)）", action: #selector(actionSelectScope(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: localized("%@（%@）", String(describing: scope.displayName), String(describing: cnt)), action: #selector(actionSelectScope(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = scope.rawValue
             item.state = (s.scope == scope) ? .on : .off
             scopeMenu.addItem(item)
         }
-        let scopeRoot = NSMenuItem(title: "诗库范围", action: nil, keyEquivalent: "")
+        let scopeRoot = NSMenuItem(title: localized("诗库范围"), action: nil, keyEquivalent: "")
         scopeRoot.submenu = scopeMenu
         menu.addItem(scopeRoot)
 
@@ -136,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.state = (s.visualTheme == theme) ? .on : .off
             themeMenu.addItem(item)
         }
-        let themeRoot = NSMenuItem(title: "外观风格", action: nil, keyEquivalent: "")
+        let themeRoot = NSMenuItem(title: localized("外观风格"), action: nil, keyEquivalent: "")
         themeRoot.submenu = themeMenu
         menu.addItem(themeRoot)
 
@@ -149,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.state = (s.fontStyle == fs) ? .on : .off
             fontStyleMenu.addItem(item)
         }
-        let fontStyleRoot = NSMenuItem(title: "字体风格", action: nil, keyEquivalent: "")
+        let fontStyleRoot = NSMenuItem(title: localized("字体风格"), action: nil, keyEquivalent: "")
         fontStyleRoot.submenu = fontStyleMenu
         menu.addItem(fontStyleRoot)
 
@@ -162,37 +162,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.state = (abs(s.fontSize - sz) < 0.2) ? .on : .off
             sizeMenu.addItem(item)
         }
-        let sizeRoot = NSMenuItem(title: "字号大小", action: nil, keyEquivalent: "")
+        let sizeRoot = NSMenuItem(title: localized("字号大小"), action: nil, keyEquivalent: "")
         sizeRoot.submenu = sizeMenu
         menu.addItem(sizeRoot)
 
         // Interval submenu
         let intervalMenu = NSMenu()
         for mins in [1.0, 3.0, 5.0, 15.0, 30.0, 60.0] {
-            let item = NSMenuItem(title: "每 \(Int(mins)) 分钟", action: #selector(actionSelectInterval(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: localized("每 %@ 分钟", String(describing: Int(mins))), action: #selector(actionSelectInterval(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = mins
             item.state = (!s.paused && abs(s.intervalMinutes - mins) < 0.1) ? .on : .off
             intervalMenu.addItem(item)
         }
         intervalMenu.addItem(.separator())
-        let pauseItem = NSMenuItem(title: "暂停自动换诗", action: #selector(actionTogglePaused), keyEquivalent: "")
+        let pauseItem = NSMenuItem(title: localized("暂停自动换诗"), action: #selector(actionTogglePaused), keyEquivalent: "")
         pauseItem.target = self
         pauseItem.state = s.paused ? .on : .off
         intervalMenu.addItem(pauseItem)
-        let intervalRoot = NSMenuItem(title: "轮播间隔", action: nil, keyEquivalent: "")
+        let intervalRoot = NSMenuItem(title: localized("轮播间隔"), action: nil, keyEquivalent: "")
         intervalRoot.submenu = intervalMenu
         menu.addItem(intervalRoot)
 
         // Reading & Balance submenu
         let readingMenu = NSMenu()
         let toggleItems: [(String, Bool, Selector)] = [
-            ("中文优先（逐行对照）", s.readingMode != "original", #selector(actionToggleZhFirst)),
-            ("分类均衡抽选", s.balanceCategories, #selector(actionToggleBalanceCat)),
-            ("作者均衡抽选", s.balanceAuthors, #selector(actionToggleBalanceAuthor)),
-            ("中文自适应列宽", s.autoWidth, #selector(actionToggleAutoWidth)),
+            (localized("中文优先（逐行对照）"), s.readingMode != "original", #selector(actionToggleZhFirst)),
+            (localized("分类均衡抽选"), s.balanceCategories, #selector(actionToggleBalanceCat)),
+            (localized("作者均衡抽选"), s.balanceAuthors, #selector(actionToggleBalanceAuthor)),
+            (localized("中文自适应列宽"), s.autoWidth, #selector(actionToggleAutoWidth)),
             ("显示中文译文", s.showTranslation, #selector(actionToggleTranslation)),
-            ("悬停显示快捷按钮", s.showHoverControls, #selector(actionToggleHoverControls))
+            (localized("悬停显示快捷按钮"), s.showHoverControls, #selector(actionToggleHoverControls))
         ]
         for (title, checked, sel) in toggleItems {
             let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
@@ -200,36 +200,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.state = checked ? .on : .off
             readingMenu.addItem(item)
         }
-        let readingRoot = NSMenuItem(title: "阅读与均衡", action: nil, keyEquivalent: "")
+        let readingRoot = NSMenuItem(title: localized("阅读与均衡"), action: nil, keyEquivalent: "")
         readingRoot.submenu = readingMenu
         menu.addItem(readingRoot)
 
         menu.addItem(.separator())
 
-        let dragItem = NSMenuItem(title: isUnlocked ? "锁定桌面位置" : "解锁拖动位置", action: #selector(actionToggleUnlock), keyEquivalent: "")
+        let dragItem = NSMenuItem(title: isUnlocked ? localized("锁定桌面位置") : localized("解锁拖动位置"), action: #selector(actionToggleUnlock), keyEquivalent: "")
         dragItem.target = self
         menu.addItem(dragItem)
 
-        let addItem = NSMenuItem(title: "添加私人诗…", action: #selector(actionAddPrivatePoem), keyEquivalent: "")
+        let addItem = NSMenuItem(title: localized("添加私人诗…"), action: #selector(actionAddPrivatePoem), keyEquivalent: "")
         addItem.target = self
         menu.addItem(addItem)
 
-        let reloadItem = NSMenuItem(title: "重新加载诗库", action: #selector(actionReload), keyEquivalent: "r")
+        let reloadItem = NSMenuItem(title: localized("重新加载诗库"), action: #selector(actionReload), keyEquivalent: "r")
         reloadItem.target = self
         menu.addItem(reloadItem)
 
-        let openDirItem = NSMenuItem(title: "打开诗库文件夹", action: #selector(actionOpenLibraryFolder), keyEquivalent: "")
+        let openDirItem = NSMenuItem(title: localized("打开诗库文件夹"), action: #selector(actionOpenLibraryFolder), keyEquivalent: "")
         openDirItem.target = self
         menu.addItem(openDirItem)
 
         menu.addItem(.separator())
 
-        let launchItem = NSMenuItem(title: "开机自动启动", action: #selector(actionToggleLaunchAtLogin), keyEquivalent: "")
+        let launchItem = NSMenuItem(title: localized("开机自动启动"), action: #selector(actionToggleLaunchAtLogin), keyEquivalent: "")
         launchItem.target = self
         launchItem.state = FileManager.default.fileExists(atPath: launchAgentURL.path) ? .on : .off
         menu.addItem(launchItem)
 
-        let quitItem = NSMenuItem(title: "退出「片刻 · 诗」", action: #selector(actionQuit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: localized("退出「片刻 · 诗」"), action: #selector(actionQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
     }
@@ -361,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
                 try data.write(to: launchAgentURL, options: .atomic)
             } catch {
-                NSLog("PianKeShi LaunchAgent error: %@", error.localizedDescription)
+                NSLog("Poement LaunchAgent error: %@", error.localizedDescription)
             }
         }
     }

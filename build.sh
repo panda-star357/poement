@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="PianKeShi.app"
+APP_NAME="Poement.app"
 BUILD_DIR="$ROOT/build"
 APP_DIR="$BUILD_DIR/$APP_NAME"
 CONTENTS_DIR="$APP_DIR/Contents"
@@ -27,7 +27,7 @@ Usage: ./build.sh [options]
 
 Options:
   --universal   Build a universal (arm64 + x86_64) macOS binary
-  --install     Copy the built PianKeShi.app into /Applications
+  --install     Copy the built Poement.app into /Applications
   --zip         Create a distributable zip archive in build/
   -h, --help    Show this help message
 USAGE
@@ -132,20 +132,22 @@ compile_arch() {
 }
 
 if [[ "$UNIVERSAL" -eq 1 ]]; then
-    compile_arch arm64 "$BUILD_DIR/PianKeShi-arm64"
-    compile_arch x86_64 "$BUILD_DIR/PianKeShi-x86_64"
-    lipo -create -output "$MACOS_DIR/PianKeShi" \
-        "$BUILD_DIR/PianKeShi-arm64" \
-        "$BUILD_DIR/PianKeShi-x86_64"
-    rm -f "$BUILD_DIR/PianKeShi-arm64" "$BUILD_DIR/PianKeShi-x86_64"
+    compile_arch arm64 "$BUILD_DIR/Poement-arm64"
+    compile_arch x86_64 "$BUILD_DIR/Poement-x86_64"
+    lipo -create -output "$MACOS_DIR/Poement" \
+        "$BUILD_DIR/Poement-arm64" \
+        "$BUILD_DIR/Poement-x86_64"
+    rm -f "$BUILD_DIR/Poement-arm64" "$BUILD_DIR/Poement-x86_64"
     ARCH_LABEL="universal"
 else
     HOST_ARCH="$(uname -m)"
-    compile_arch "$HOST_ARCH" "$MACOS_DIR/PianKeShi"
+    compile_arch "$HOST_ARCH" "$MACOS_DIR/Poement"
     ARCH_LABEL="$HOST_ARCH"
 fi
 
 cp "$ROOT/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+
+cp -R "$ROOT"/Resources/*.lproj "$RES_DIR/"
 
 if [[ -f "$ROOT/data/public-poems.json" ]]; then
     cp "$ROOT/data/public-poems.json" "$DEFAULT_LIB_DIR/public-poems.json"
@@ -160,7 +162,7 @@ codesign --force --deep --sign - "$APP_DIR"
 echo "Built: $APP_DIR"
 
 if [[ "$MAKE_ZIP" -eq 1 ]]; then
-    ZIP_PATH="$BUILD_DIR/PianKeShi-macos-${ARCH_LABEL}.zip"
+    ZIP_PATH="$BUILD_DIR/Poement-macos-${ARCH_LABEL}.zip"
     rm -f "$ZIP_PATH"
     ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
     echo "Packaged: $ZIP_PATH"

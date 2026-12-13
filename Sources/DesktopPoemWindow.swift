@@ -43,7 +43,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     private let glassBackground = NSVisualEffectView()
     private let paperBackground = NSView()
     private let dragOverlay = NSView()
-    private let dragLabel = NSTextField(labelWithString: "拖动调整位置（右键或菜单锁定）")
+    private let dragLabel = NSTextField(labelWithString: localized("拖动调整位置（右键或菜单锁定）"))
 
     private let contentStack = NSView()
     private let sealBadge = SealBadgeView(frame: NSRect(x: 0, y: 0, width: 17, height: 17))
@@ -169,10 +169,10 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         hoverCapsule.alphaValue = 0
 
         let buttons: [(NSButton, String, String, Selector)] = [
-            (prevButton, "chevron.left", "上一首", #selector(handlePrev)),
-            (nextButton, "chevron.right", "下一首", #selector(handleNext)),
-            (favButton, "heart", "收藏 / 取消收藏", #selector(handleFav)),
-            (copyButton, "doc.on.doc", "复制全文", #selector(handleCopy))
+            (prevButton, "chevron.left", localized("上一首"), #selector(handlePrev)),
+            (nextButton, "chevron.right", localized("下一首"), #selector(handleNext)),
+            (favButton, "heart", localized("收藏 / 取消收藏"), #selector(handleFav)),
+            (copyButton, "doc.on.doc", localized("复制全文"), #selector(handleCopy))
         ]
 
         var x: CGFloat = 6
@@ -198,13 +198,13 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     @objc private func handleFav() { onToggleFavorite?() }
     @objc private func handleCopy() {
         onCopy?()
-        let okImage = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "已复制")?
+        let okImage = NSImage(systemSymbolName: "checkmark", accessibilityDescription: localized("已复制"))?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
         copyButton.image = okImage
         copyButton.contentTintColor = NSColor.systemGreen
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self else { return }
-            self.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "复制全文")?
+            self.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: localized("复制全文"))?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
             self.updateCapsuleTint()
         }
@@ -264,7 +264,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             let bodyAttr = PoemAttributedBuilder.buildBody(poem: poem, settings: settings, palette: palette)
             bodyView.update(attributedString: bodyAttr, width: columnWidth, edgeColor: palette.edge, useOutline: palette.useOutline)
         } else {
-            let msg = warnings.isEmpty ? "当前范围没有匹配的诗歌，请检查诗库范围设置或添加私人诗歌。" : warnings.joined(separator: "\n")
+            let msg = warnings.isEmpty ? localized("当前范围没有匹配的诗歌，请检查诗库范围设置或添加私人诗歌。") : warnings.joined(separator: "\n")
             headerView.update(attributedString: NSAttributedString(string: ""), width: columnWidth, edgeColor: palette.edge, useOutline: palette.useOutline)
             bodyView.update(
                 attributedString: PoemAttributedBuilder.buildEmptyOrWarning(msg, settings: settings, palette: palette),
@@ -356,7 +356,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         prevButton.alphaValue = canGoPrevious ? 1.0 : 0.35
         favButton.image = NSImage(
             systemSymbolName: isFavorite ? "heart.fill" : "heart",
-            accessibilityDescription: "收藏"
+            accessibilityDescription: localized("收藏")
         )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
         updateCapsuleTint(isFavorite: isFavorite)
         refreshTrackingArea()
