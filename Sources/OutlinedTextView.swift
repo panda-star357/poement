@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import Foundation
 
 final class SealBadgeView: NSView {
@@ -235,6 +236,18 @@ final class OutlinedTextView: NSView {
 enum PoemAttributedBuilder {
     private static let fontCacheLock = NSLock()
     private static var fontCache: [String: NSFont] = [:]
+    private static let availablePostScriptNames: Set<String> = {
+        Set((CTFontManagerCopyAvailablePostScriptNames() as? [String]) ?? [])
+    }()
+
+    private static func installedFont(named names: [String], size: CGFloat, fallback: () -> NSFont) -> NSFont {
+        for name in names {
+            if availablePostScriptNames.contains(name), let font = NSFont(name: name, size: size) {
+                return font
+            }
+        }
+        return fallback()
+    }
 
     private static func cachedFont(key: String, resolve: () -> NSFont) -> NSFont {
         fontCacheLock.lock()
@@ -412,21 +425,20 @@ enum PoemAttributedBuilder {
         cachedFont(key: "title-\(style.rawValue)-\(Int(round(size * 10)))") {
             switch style {
             case .songti:
-                return NSFont(name: "STSongti-SC-Bold", size: size)
-                    ?? NSFont(name: "Songti SC", size: size)
-                    ?? NSFont(name: "PingFangSC-Medium", size: size)
-                    ?? NSFont(name: "HiraginoSansGB-W6", size: size)
-                    ?? NSFont.systemFont(ofSize: size, weight: .semibold)
+                return installedFont(
+                    named: ["STSongti-SC-Bold", "STSongti-SC-Regular", "PingFangSC-Medium", "HiraginoSansGB-W6", "HiraginoSansGB-W3"],
+                    size: size
+                ) { NSFont.systemFont(ofSize: size, weight: .semibold) }
             case .kaiti:
-                return NSFont(name: "STKaitiSC-Bold", size: size)
-                    ?? NSFont(name: "Kaiti SC", size: size)
-                    ?? NSFont(name: "PingFangSC-Medium", size: size)
-                    ?? NSFont(name: "HiraginoSansGB-W6", size: size)
-                    ?? NSFont.systemFont(ofSize: size, weight: .semibold)
+                return installedFont(
+                    named: ["STKaitiSC-Bold", "STKaitiSC-Regular", "STKaiti", "STSongti-SC-Bold", "PingFangSC-Medium", "HiraginoSansGB-W6"],
+                    size: size
+                ) { NSFont.systemFont(ofSize: size, weight: .semibold) }
             case .pingfang:
-                return NSFont(name: "PingFangSC-Medium", size: size)
-                    ?? NSFont(name: "HiraginoSansGB-W6", size: size)
-                    ?? NSFont.systemFont(ofSize: size, weight: .medium)
+                return installedFont(
+                    named: ["PingFangSC-Medium", "PingFangSC-Regular", "HiraginoSansGB-W6", "HiraginoSansGB-W3", "STSongti-SC-Bold"],
+                    size: size
+                ) { NSFont.systemFont(ofSize: size, weight: .medium) }
             }
         }
     }
@@ -435,23 +447,20 @@ enum PoemAttributedBuilder {
         cachedFont(key: "body-\(style.rawValue)-\(Int(round(size * 10)))") {
             switch style {
             case .songti:
-                return NSFont(name: "STSongti-SC-Regular", size: size)
-                    ?? NSFont(name: "STSong", size: size)
-                    ?? NSFont(name: "Songti SC", size: size)
-                    ?? NSFont(name: "PingFangSC-Regular", size: size)
-                    ?? NSFont(name: "HiraginoSansGB-W3", size: size)
-                    ?? NSFont.systemFont(ofSize: size)
+                return installedFont(
+                    named: ["STSongti-SC-Regular", "STSong", "PingFangSC-Regular", "HiraginoSansGB-W3"],
+                    size: size
+                ) { NSFont.systemFont(ofSize: size) }
             case .kaiti:
-                return NSFont(name: "STKaitiSC-Regular", size: size)
-                    ?? NSFont(name: "STKaiti", size: size)
-                    ?? NSFont(name: "Kaiti SC", size: size)
-                    ?? NSFont(name: "PingFangSC-Regular", size: size)
-                    ?? NSFont(name: "HiraginoSansGB-W3", size: size)
-                    ?? NSFont.systemFont(ofSize: size)
+                return installedFont(
+                    named: ["STKaitiSC-Regular", "STKaiti", "STSongti-SC-Regular", "PingFangSC-Regular", "HiraginoSansGB-W3"],
+                    size: size
+                ) { NSFont.systemFont(ofSize: size) }
             case .pingfang:
-                return NSFont(name: "PingFangSC-Regular", size: size)
-                    ?? NSFont(name: "HiraginoSansGB-W3", size: size)
-                    ?? NSFont.systemFont(ofSize: size)
+                return installedFont(
+                    named: ["PingFangSC-Regular", "HiraginoSansGB-W3", "STSongti-SC-Regular"],
+                    size: size
+                ) { NSFont.systemFont(ofSize: size) }
             }
         }
     }
