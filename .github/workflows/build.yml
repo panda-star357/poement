@@ -85,14 +85,20 @@ jobs:
             **macOS 14+ · Apple Silicon & Intel**
             推荐：下载 DMG，打开后把 Poement 拖入「应用程序」。
             也可双击 PKG 安装，或解压 ZIP 手动安装。升级前请退出旧版。
-            Homebrew：`brew install --cask panda-star357/tap/poement`
+            Homebrew（7+ 首次使用第三方 tap 需先信任一次）：
+            `brew trust --cask panda-star357/tap/poement`
+            `brew install --cask panda-star357/tap/poement`
             菜单栏印章 →「检查更新…」可查看新版本；这是应用唯一的联网路径。
             本次更新：DMG 拖拽安装盘、中英双语安装说明、Homebrew Cask、应用内检查更新，以及按 macOS 原生网格重制的无灰边图标。
+            1.4.1 同时收紧了「发现新版本」提示，只保留版本号、下载按钮与稍后入口。
 
             Recommended: open the DMG and drag Poement into Applications.
-            Homebrew: `brew install --cask panda-star357/tap/poement`
+            Homebrew 7 requires trusting the third-party tap once:
+            `brew trust --cask panda-star357/tap/poement`
+            `brew install --cask panda-star357/tap/poement`
             Use the menu bar seal → Check for Updates… to check for new versions.
             This release adds the DMG installer, bilingual install guide, Homebrew cask, in-app update check, and a native-grid app icon without the gray halo.
+            1.4.1 also trims the update alert to the version, download action, and a Later button.
 
             安装包未签名，应用仅临时签名，未经 Apple 公证。请核对 SHA256SUMS.txt。
             Unsigned installer, ad-hoc signed app, no Apple notarization. [Apple guidance](https://support.apple.com/102445).

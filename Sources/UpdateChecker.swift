@@ -172,25 +172,6 @@ enum UpdateChecker {
         return text
     }
 
-    static func plainTextNotes(_ raw: String, limit: Int = 900) -> String {
-        var text = raw
-        text = text.replacingOccurrences(of: "\r\n", with: "\n")
-        text = text.replacingOccurrences(of: "**", with: "")
-        text = text.replacingOccurrences(of: "__", with: "")
-        text = text.replacingOccurrences(of: "`", with: "")
-        text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^\)]+\)"#, with: "$1", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"(?m)^#{1,6}\s*"#, with: "", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"(?m)^[-*]\s+"#, with: "• ", options: .regularExpression)
-        let compact = text
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
-        if compact.count <= limit { return compact }
-        let end = compact.index(compact.startIndex, offsetBy: limit)
-        return String(compact[..<end]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
-    }
-
     private static func versionParts(_ raw: String) -> (numbers: [Int], suffix: String?) {
         let normalized = normalizedVersion(raw)
         let pieces = normalized.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)

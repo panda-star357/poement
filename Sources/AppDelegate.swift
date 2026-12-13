@@ -933,28 +933,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert.alertStyle = .informational
             alert.messageText = localized("发现新版本 %@", release.version)
             var info = localized("当前版本 %@，最新版本 %@。", current, release.version)
-            let notes = UpdateChecker.plainTextNotes(release.notes)
-            if !notes.isEmpty {
-                info += "\n\n" + notes
-            }
             info += "\n\n" + localized("下载完成后，打开 DMG 并将 Poement 拖入「应用程序」。")
             alert.informativeText = info
 
-            let download = release.downloadURL
-            if download != nil {
+            if let download = release.downloadURL {
                 alert.addButton(withTitle: localized("下载 DMG"))
-                alert.addButton(withTitle: localized("查看发布页"))
                 alert.addButton(withTitle: localized("稍后"))
+                if alert.runModal() == .alertFirstButtonReturn {
+                    openExternalURL(download)
+                }
             } else {
                 alert.addButton(withTitle: localized("查看发布页"))
                 alert.addButton(withTitle: localized("稍后"))
-            }
-
-            let response = alert.runModal()
-            if let download, response == .alertFirstButtonReturn {
-                openExternalURL(download)
-            } else if (download == nil && response == .alertFirstButtonReturn) || (download != nil && response == .alertSecondButtonReturn) {
-                openExternalURL(release.htmlURL)
+                if alert.runModal() == .alertFirstButtonReturn {
+                    openExternalURL(release.htmlURL)
+                }
             }
         }
     }
