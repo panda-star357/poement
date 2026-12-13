@@ -206,7 +206,7 @@ open build/Poement.app
 │   ├── make-dmg-background.swift# 生成宣纸/水墨风格 DMG 背景
 │   ├── rebuild-app-icon.swift   # 去除图标暗色光晕并重建原生网格
 │   ├── make-app-icon.sh         # 生成 AppIcon.icns
-│   └── privacy-scan.sh          # CI 隐私检查：姓名、本机路径与私人文件
+│   └── privacy-scan.sh          # CI 隐私检查：版权署名、本机路径与私人文件
 ├── .github/workflows/build.yml  # GitHub Actions 自动编译、自测与发版
 ├── build.sh                     # 一键编译、复制图标、签名与打包脚本
 ├── LICENSE                      # MIT License

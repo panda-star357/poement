@@ -198,7 +198,7 @@ The binary includes non-destructive test modes. Combine them with `--library-dir
 │   ├── make-dmg-background.swift# Rice-paper/ink-wash DMG background generator
 │   ├── rebuild-app-icon.swift   # Remove halo and rebuild on the native icon grid
 │   ├── make-app-icon.sh         # Generate AppIcon.icns
-│   └── privacy-scan.sh          # CI guard against names, home paths and private files
+│   └── privacy-scan.sh          # CI privacy guard: copyright, local paths, private files
 ├── .github/workflows/build.yml  # GitHub Actions build, test, and release
 ├── build.sh                     # Compile, copy resources, sign, and package
 ├── LICENSE                      # MIT License
