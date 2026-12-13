@@ -18,6 +18,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Privacy scan
+        run: |
+          chmod +x scripts/privacy-scan.sh
+          ./scripts/privacy-scan.sh
+
       - name: Build Universal macOS App
         run: |
           chmod +x build.sh scripts/build-dmg.sh
