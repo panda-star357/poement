@@ -22,7 +22,10 @@ Poement is a native desktop poetry reader for **macOS 14+**, universal for Apple
 
 ### 方式二：Homebrew
 
+Homebrew 7 首次使用第三方 tap 需要先信任一次：
+
 ```bash
+brew trust --cask panda-star357/tap/poement
 brew install --cask panda-star357/tap/poement
 ```
 
@@ -99,7 +102,10 @@ cd poement
 
 ### Option 2: Homebrew
 
+Homebrew 7 requires trusting a third-party tap once:
+
 ```bash
+brew trust --cask panda-star357/tap/poement
 brew install --cask panda-star357/tap/poement
 ```
 

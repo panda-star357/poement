@@ -62,7 +62,10 @@ A quiet, offline poetry reader for your Mac desktop. Built with Swift and AppKit
 
 ### 方式二：Homebrew
 
+Homebrew 7 首次使用第三方 tap 需要先信任一次：
+
 ```bash
+brew trust --cask panda-star357/tap/poement
 brew install --cask panda-star357/tap/poement
 ```
 

@@ -58,7 +58,10 @@ The full illustrated guide in Simplified Chinese and English — including first
 
 ### Option 2: Homebrew
 
+Homebrew 7 requires trusting a third-party tap once:
+
 ```bash
+brew trust --cask panda-star357/tap/poement
 brew install --cask panda-star357/tap/poement
 ```
 
