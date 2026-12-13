@@ -2,46 +2,21 @@ import AppKit
 import CoreText
 import Foundation
 
-/// Renders eligible 5-char and 7-char classical Chinese poems using CoreText native vertical layout
-/// (right-to-left columns, top-to-bottom glyphs, vertical punctuation forms, and optional dual-pass outline).
-final class VerticalPoemView: NSView {
-    private struct ColumnDescriptor {
+/// Pure Foundation + CoreText vertical classical poetry layout, decoupled from NSView so headless CI tests can verify geometry without a WindowServer session.
+struct VerticalPoemLayout {
+    struct ColumnDescriptor {
         let attributed: NSAttributedString
         let strokeAttributed: NSAttributedString?
         let rect: CGRect
     }
 
-    private var columns: [ColumnDescriptor] = []
-    private var currentPalette: PoemAttributedBuilder.Palette?
-    private(set) var contentSize: NSSize = .zero
-    private(set) var sealOriginInView: NSPoint = .zero
-    private var favoriteHeartRect: CGRect?
-    private var favoriteHeartColor: NSColor = NSColor(srgbRed: 0.851, green: 0.290, blue: 0.220, alpha: 0.95)
-    private var favoriteHeartFontSize: CGFloat = 11
-    var customAccessibilityLabel: String = ""
-    private var accessibilityFullText: String = ""
-
-    override var isFlipped: Bool { false }
-
-    override var intrinsicContentSize: NSSize {
-        contentSize
-    }
-
-    override func isAccessibilityElement() -> Bool {
-        !accessibilityFullText.isEmpty
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        .staticText
-    }
-
-    override func accessibilityLabel() -> String? {
-        customAccessibilityLabel.isEmpty ? nil : customAccessibilityLabel
-    }
-
-    override func accessibilityValue() -> Any? {
-        accessibilityFullText
-    }
+    let columns: [ColumnDescriptor]
+    let contentSize: NSSize
+    let sealOriginInView: NSPoint
+    let favoriteHeartRect: CGRect?
+    let favoriteHeartFontSize: CGFloat
+    let accessibilityLabel: String
+    let accessibilityFullText: String
 
     private static let verticalStripChars = CharacterSet(charactersIn: "，。！？、；：（）《》“”‘’「」『』[]【】〔〕,.!?;:·・")
 
@@ -58,17 +33,15 @@ final class VerticalPoemView: NSView {
         return parts.joined(separator: "·")
     }
 
-    func update(
+    static func build(
         poem: NormalizedPoem,
         isFavorite: Bool,
         settings: AppSettings,
         palette: PoemAttributedBuilder.Palette,
         minimalMode: Bool
-    ) {
-        currentPalette = palette
-
+    ) -> VerticalPoemLayout {
         let titleParts = poem.displayTitleParts(readingMode: settings.readingMode)
-        let titleText = Self.compactVerticalTitle(titleParts.mainTitle)
+        let titleText = compactVerticalTitle(titleParts.mainTitle)
         let authorText = poem.localizedAuthor(readingMode: settings.readingMode)
         let metaBase = poem.era.isEmpty ? authorText : "\(poem.era)·\(authorText)"
         let metaText = minimalMode ? "\(authorText)·\(titleText)" : metaBase
@@ -77,7 +50,7 @@ final class VerticalPoemView: NSView {
             .components(separatedBy: CharacterSet.newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        let lines = rawLines.map { Self.stripVerticalPunctuation($0) }
+        let lines = rawLines.map { stripVerticalPunctuation($0) }
 
         let bodySize = CGFloat(settings.fontSize)
         let titleSize = CGFloat(settings.titleFontSize)
@@ -150,13 +123,9 @@ final class VerticalPoemView: NSView {
         let metaColX = xCursor
         let sealOffsetY: CGFloat = 4
         let badgeX = metaColX + max(0, (metaColWidth - 17) * 0.5)
-        sealOriginInView = NSPoint(x: badgeX, y: sealOffsetY)
-        if isFavorite {
-            favoriteHeartRect = CGRect(x: badgeX, y: sealOffsetY + 20, width: 17, height: 14)
-            favoriteHeartFontSize = max(10.5, min(12.5, metaSize * 0.85))
-        } else {
-            favoriteHeartRect = nil
-        }
+        let sealOrigin = NSPoint(x: badgeX, y: sealOffsetY)
+        let heartRect: CGRect? = isFavorite ? CGRect(x: badgeX, y: sealOffsetY + 20, width: 17, height: 14) : nil
+        let heartFontSize = max(10.5, min(12.5, metaSize * 0.85))
         let metaBottomY = isFavorite ? (sealOffsetY + 36) : (sealOffsetY + 23)
         let metaY = min(topY - metaH, metaBottomY + max(0, (topY - metaBottomY - metaH) * 0.12))
         built.append(ColumnDescriptor(
@@ -191,19 +160,96 @@ final class VerticalPoemView: NSView {
         }
         xCursor += 4
 
-        columns = built
-        contentSize = NSSize(width: ceil(xCursor), height: ceil(totalHeight))
-        customAccessibilityLabel = "\(titleText)，\(authorText)"
-        accessibilityFullText = "\(titleText)\n\(metaText)\n" + lines.joined(separator: "\n")
+        return VerticalPoemLayout(
+            columns: built,
+            contentSize: NSSize(width: ceil(xCursor), height: ceil(totalHeight)),
+            sealOriginInView: sealOrigin,
+            favoriteHeartRect: heartRect,
+            favoriteHeartFontSize: heartFontSize,
+            accessibilityLabel: "\(titleText)，\(authorText)",
+            accessibilityFullText: "\(titleText)\n\(metaText)\n" + lines.joined(separator: "\n")
+        )
+    }
+
+    func verifyAllColumnsVisible() -> Bool {
+        guard !columns.isEmpty else { return false }
+        let frameAttrs = [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary
+        for col in columns {
+            let path = CGPath(rect: col.rect, transform: nil)
+            let setter = CTFramesetterCreateWithAttributedString(col.attributed)
+            let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: col.attributed.length), path, frameAttrs)
+            let visible = CTFrameGetVisibleStringRange(frame)
+            if visible.length != col.attributed.length {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+/// Renders eligible 5-char and 7-char classical Chinese poems using CoreText native vertical layout
+/// (right-to-left columns, top-to-bottom glyphs, vertical punctuation forms, and optional dual-pass outline).
+final class VerticalPoemView: NSView {
+    private var currentLayout: VerticalPoemLayout?
+    private var currentPalette: PoemAttributedBuilder.Palette?
+    private let favoriteHeartColor: NSColor = NSColor(srgbRed: 0.851, green: 0.290, blue: 0.220, alpha: 0.95)
+
+    var contentSize: NSSize { currentLayout?.contentSize ?? .zero }
+    var sealOriginInView: NSPoint { currentLayout?.sealOriginInView ?? .zero }
+    var customAccessibilityLabel: String = ""
+    private var accessibilityFullText: String = ""
+
+    override var isFlipped: Bool { false }
+
+    override var intrinsicContentSize: NSSize {
+        contentSize
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        !accessibilityFullText.isEmpty
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .staticText
+    }
+
+    override func accessibilityLabel() -> String? {
+        customAccessibilityLabel.isEmpty ? nil : customAccessibilityLabel
+    }
+
+    override func accessibilityValue() -> Any? {
+        accessibilityFullText
+    }
+
+    func update(
+        poem: NormalizedPoem,
+        isFavorite: Bool,
+        settings: AppSettings,
+        palette: PoemAttributedBuilder.Palette,
+        minimalMode: Bool
+    ) {
+        let built = VerticalPoemLayout.build(
+            poem: poem,
+            isFavorite: isFavorite,
+            settings: settings,
+            palette: palette,
+            minimalMode: minimalMode
+        )
+        currentLayout = built
+        currentPalette = palette
+        customAccessibilityLabel = built.accessibilityLabel
+        accessibilityFullText = built.accessibilityFullText
         invalidateIntrinsicContentSize()
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext, let palette = currentPalette else { return }
+        guard let context = NSGraphicsContext.current?.cgContext,
+              let palette = currentPalette,
+              let layout = currentLayout else { return }
         let frameAttrs = [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary
 
-        for col in columns {
+        for col in layout.columns {
             let path = CGPath(rect: col.rect, transform: nil)
             if palette.useOutline, let strokeAttr = col.strokeAttributed {
                 context.saveGState()
@@ -227,11 +273,11 @@ final class VerticalPoemView: NSView {
             context.restoreGState()
         }
 
-        if let heartRect = favoriteHeartRect {
+        if let heartRect = layout.favoriteHeartRect {
             let para = NSMutableParagraphStyle()
             para.alignment = .center
             var attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: favoriteHeartFontSize),
+                .font: NSFont.systemFont(ofSize: layout.favoriteHeartFontSize),
                 .foregroundColor: favoriteHeartColor,
                 .paragraphStyle: para
             ]
@@ -247,17 +293,6 @@ final class VerticalPoemView: NSView {
     }
 
     func verifyAllColumnsVisible() -> Bool {
-        guard !columns.isEmpty else { return false }
-        let frameAttrs = [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary
-        for col in columns {
-            let path = CGPath(rect: col.rect, transform: nil)
-            let setter = CTFramesetterCreateWithAttributedString(col.attributed)
-            let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: col.attributed.length), path, frameAttrs)
-            let visible = CTFrameGetVisibleStringRange(frame)
-            if visible.length != col.attributed.length {
-                return false
-            }
-        }
-        return true
+        currentLayout?.verifyAllColumnsVisible() ?? false
     }
 }

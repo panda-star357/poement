@@ -25,6 +25,7 @@ private func assertCheck(_ cond: @autoclosure () -> Bool, _ message: String) -> 
 // MARK: - Self Test (Phases 1 - 4 + v1.2.1 Regression)
 
 private func runSelfTest() -> Int32 {
+    setbuf(stdout, nil)
     let settings = LibraryStore.loadSettings(seedOnly: true)
     let engine = RotationEngine(settings: settings, persistChanges: false)
     engine.reloadLibraries(advanceIfNeeded: true)
@@ -546,7 +547,6 @@ private func runSelfTest() -> Int32 {
 
     // Regression 1: All vertical-eligible poems across 3 fonts × 2 minimal modes × 2 favorite states (~3,096 combos)
     let verticalPoems = engine.publicPoems.filter { $0.isVerticalEligible }
-    let vView = VerticalPoemView()
     var verticalChecks = 0
     for fs in FontStyle.allCases {
         var testSet = settings
@@ -556,8 +556,18 @@ private func runSelfTest() -> Int32 {
         for minMode in [false, true] {
             for fav in [false, true] {
                 for vp in verticalPoems {
-                    vView.update(poem: vp, isFavorite: fav, settings: testSet, palette: palette, minimalMode: minMode)
-                    guard assertCheck(vView.verifyAllColumnsVisible(), "vertical column clipped/hidden: poem=\(vp.id) font=\(fs.rawValue) minimal=\(minMode) fav=\(fav)") else {
+                    var ok = false
+                    autoreleasepool {
+                        let layout = VerticalPoemLayout.build(
+                            poem: vp,
+                            isFavorite: fav,
+                            settings: testSet,
+                            palette: palette,
+                            minimalMode: minMode
+                        )
+                        ok = layout.verifyAllColumnsVisible()
+                    }
+                    guard assertCheck(ok, "vertical column clipped/hidden: poem=\(vp.id) font=\(fs.rawValue) minimal=\(minMode) fav=\(fav)") else {
                         return 1
                     }
                     verticalChecks += 1
