@@ -15,4 +15,11 @@ if [[ ! -x "$APP" ]]; then
 fi
 
 mkdir -p "$TMP/home"
+# Several assertions check exact Simplified Chinese warning/menu copy.  Pin the
+# isolated app-domain test language instead of depending on the runner's system
+# language or the developer's real Poement app-domain preference.
+STATE="$TMP/language-state.json"
+printf '{"AppleLanguages":["zh-Hans"]}\n' > "$STATE"
+export POEMENT_TEST_SYSTEM_LANGUAGES=zh-Hans
+export POEMENT_TEST_LANGUAGE_STATE="$STATE"
 HOME="$TMP/home" "$APP" --excerpt-test
