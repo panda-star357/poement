@@ -25,6 +25,10 @@ struct RawPoem: Codable {
     let favorite: Bool?
     let source: String?
     let rights: String?
+    let translationCredit: String?
+    let translationSource: String?
+    let sourceCollection: String?
+    let sourceNumber: Int?
 }
 
 enum PoemOrigin: String, Codable {
@@ -208,6 +212,15 @@ struct NormalizedPoem {
     let tags: [String]
     let defaultFavorite: Bool
     let source: String?
+    let translationCredit: String?
+    let translationSource: String?
+    let sourceCollection: String?
+    let sourceNumber: Int?
+    var customSealCharacter: String? = nil
+
+    var isExcerptDisplay: Bool {
+        key.hasPrefix("excerpt:")
+    }
 
     private static let songCiMastersSet: Set<String> = [
         "秦观", "苏轼", "贺铸", "周邦彦", "姜夔", "黄庭坚"
@@ -283,6 +296,9 @@ struct NormalizedPoem {
     }
 
     var sealCharacter: String {
+        if let customSealCharacter, !customSealCharacter.isEmpty {
+            return customSealCharacter
+        }
         switch group {
         case .classical:
             return isCi ? "词" : "诗"
@@ -507,6 +523,7 @@ struct AppSettings: Codable {
     var categoryWeights: CategoryWeights = CategoryWeights()
     var useSqrtAuthorWeight: Bool = true
     var showHoverControls: Bool = true
+    var revisitExcerptsEnabled: Bool = false
 
     func resolvedTheme(isSystemDark: Bool) -> VisualTheme {
         guard followSystemAppearance else { return visualTheme }
@@ -560,6 +577,7 @@ struct AppSettings: Codable {
         categoryWeights = try c.decodeIfPresent(CategoryWeights.self, forKey: .categoryWeights) ?? CategoryWeights()
         useSqrtAuthorWeight = try c.decodeIfPresent(Bool.self, forKey: .useSqrtAuthorWeight) ?? true
         showHoverControls = try c.decodeIfPresent(Bool.self, forKey: .showHoverControls) ?? true
+        revisitExcerptsEnabled = try c.decodeIfPresent(Bool.self, forKey: .revisitExcerptsEnabled) ?? false
     }
 
     func clamped() -> AppSettings {
@@ -718,12 +736,23 @@ enum PrivateBackupKind {
 
 final class LibraryStore {
     static var libraryDirectoryOverride: URL?
+    static var appSupportDirectoryOverride: URL?
+    static var legacyLibraryOverride: URL?
+    static var publicLibraryBootstrapResult: PublicLibraryBootstrapResult?
 
-    static let defaultUbersichtLib = URL(fileURLWithPath: NSHomeDirectory())
+    static let realDefaultUbersichtLib = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Application Support/Übersicht/widgets/poetry-desktop/lib", isDirectory: true)
 
-    static let appSupportDir = URL(fileURLWithPath: NSHomeDirectory())
+    static let realAppSupportDir = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Application Support/PianKeShi", isDirectory: true)
+
+    static var defaultUbersichtLib: URL {
+        legacyLibraryOverride ?? realDefaultUbersichtLib
+    }
+
+    static var appSupportDir: URL {
+        appSupportDirectoryOverride ?? realAppSupportDir
+    }
 
     static var stateDir: URL {
         libraryDirectoryOverride ?? appSupportDir
@@ -741,34 +770,10 @@ final class LibraryStore {
     }
 
     static func bootstrapLibraryIfNeeded() {
-        guard libraryDirectoryOverride == nil else { return }
-        let fm = FileManager.default
-        let ownPublic = appSupportDir.appendingPathComponent("public-poems.json")
-        if fm.fileExists(atPath: ownPublic.path) {
-            return
-        }
-        let legacyPublic = defaultUbersichtLib.appendingPathComponent("public-poems.json")
-        if fm.fileExists(atPath: legacyPublic.path) {
-            return
-        }
-        guard let bundledDir = bundledLibraryDirectory() else { return }
-        do {
-            try fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
-            let bundledPublic = bundledDir.appendingPathComponent("public-poems.json")
-            try fm.copyItem(at: bundledPublic, to: ownPublic)
-
-            let bundledNotices = bundledDir.appendingPathComponent("THIRD-PARTY-NOTICES.txt")
-            let ownNotices = appSupportDir.appendingPathComponent("THIRD-PARTY-NOTICES.txt")
-            if fm.fileExists(atPath: bundledNotices.path), !fm.fileExists(atPath: ownNotices.path) {
-                try? fm.copyItem(at: bundledNotices, to: ownNotices)
-            }
-
-            let ownPrivate = appSupportDir.appendingPathComponent("my-poems.json")
-            if !fm.fileExists(atPath: ownPrivate.path) {
-                try "[]\n".data(using: .utf8)?.write(to: ownPrivate, options: .atomic)
-            }
-        } catch {
-            NSLog("Poement bootstrapLibraryIfNeeded error: %@", error.localizedDescription)
+        publicLibraryBootstrapResult = PublicLibraryManager.bootstrap()
+        if let result = publicLibraryBootstrapResult,
+           case .failed(let message) = result.status {
+            NSLog("Poement public library bootstrap: %@", message)
         }
     }
 
@@ -959,7 +964,11 @@ final class LibraryStore {
                 parallelLines: normalizedPairs,
                 tags: raw.tags ?? [],
                 defaultFavorite: raw.favorite == true,
-                source: raw.source
+                source: raw.source,
+                translationCredit: raw.translationCredit,
+                translationSource: raw.translationSource,
+                sourceCollection: raw.sourceCollection,
+                sourceNumber: raw.sourceNumber
             ))
         }
         return output

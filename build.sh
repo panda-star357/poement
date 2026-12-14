@@ -10,6 +10,10 @@ MACOS_DIR="$CONTENTS_DIR/MacOS"
 RES_DIR="$CONTENTS_DIR/Resources"
 DEFAULT_LIB_DIR="$RES_DIR/DefaultLibrary"
 
+# The manifest is part of the shipped library.  Fail the build instead of
+# packaging a mismatched hash, entry count or ID set.
+python3 "$ROOT/scripts/verify-library-manifest.py"
+
 UNIVERSAL=0
 INSTALL_APP=0
 MAKE_ZIP=0
@@ -80,6 +84,9 @@ cp -R "$ROOT"/Resources/*.lproj "$RES_DIR/"
 
 if [[ -f "$ROOT/data/public-poems.json" ]]; then
     cp "$ROOT/data/public-poems.json" "$DEFAULT_LIB_DIR/public-poems.json"
+fi
+if [[ -f "$ROOT/data/public-library-manifest.json" ]]; then
+    cp "$ROOT/data/public-library-manifest.json" "$DEFAULT_LIB_DIR/public-library-manifest.json"
 fi
 if [[ -f "$ROOT/THIRD-PARTY-NOTICES.txt" ]]; then
     cp "$ROOT/THIRD-PARTY-NOTICES.txt" "$DEFAULT_LIB_DIR/THIRD-PARTY-NOTICES.txt"

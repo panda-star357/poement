@@ -1,6 +1,14 @@
 import AppKit
 import QuartzCore
 
+final class PoemCardRootView: NSView {
+    var onMenuForEvent: ((NSEvent) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        onMenuForEvent?(event)
+    }
+}
+
 final class ScrollViewportContainer: NSView {
     var scrollFadeActive: Bool = false {
         didSet { updateFadeMask() }
@@ -39,7 +47,7 @@ final class ScrollViewportContainer: NSView {
 }
 
 final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
-    private let rootContainer = NSView()
+    private let rootContainer = PoemCardRootView()
     private let glassBackground = NSVisualEffectView()
     private let glassScrimLayer = CALayer()
     private let paperBackground = NSView()
@@ -73,6 +81,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     var onOffsetsSettled: ((Double, Double) -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
     var onUserScrolled: (() -> Void)?
+    var contextMenuProvider: ((NormalizedPoem?) -> NSMenu?)?
 
     private var currentSettings: AppSettings = AppSettings()
     private var currentPoemKey: String?
@@ -119,6 +128,10 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
     private func setupViews() {
         rootContainer.wantsLayer = true
+        rootContainer.onMenuForEvent = { [weak self] _ in
+            guard let self else { return nil }
+            return self.contextMenuProvider?(self.currentPoem)
+        }
         contentView = rootContainer
 
         glassBackground.material = .hudWindow
@@ -237,7 +250,10 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
     @objc private func handlePrev() { onPrevious?() }
     @objc private func handleNext() { onNext?() }
-    @objc private func handleFav() { onToggleFavorite?() }
+    @objc private func handleFav() {
+        guard currentPoem?.isExcerptDisplay != true else { return }
+        onToggleFavorite?()
+    }
     @objc private func handleExpandFullReader() { onOpenFullReader?() }
 
     @objc private func handleCopy() {
@@ -248,8 +264,11 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         copyButton.contentTintColor = NSColor.systemGreen
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self else { return }
-            self.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: localized("复制全文"))?
+            let isExcerpt = self.currentPoem?.isExcerptDisplay == true
+            let desc = isExcerpt ? localized("复制摘录") : localized("复制全文")
+            self.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: desc)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+            self.copyButton.toolTip = desc
             self.updateCapsuleTint(isFavorite: self.currentIsFavorite)
         }
     }
@@ -298,6 +317,22 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         !verticalView.isHidden
     }
 
+    var testingVerticalViewFrame: NSRect? {
+        verticalView.isHidden ? nil : verticalView.frame
+    }
+
+    var testingVerticalContentSize: NSSize {
+        verticalView.contentSize
+    }
+
+    var testingVerticalView: NSView? {
+        verticalView.isHidden ? nil : verticalView
+    }
+
+    var testingContentStack: NSView {
+        contentStack
+    }
+
     var isMinimalLayoutActive: Bool {
         currentSettings.minimalMode
     }
@@ -330,6 +365,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
         let savedScrollOrigin = scrollView.contentView.bounds.origin
         let isSamePoem = (poem?.key == currentPoemKey)
+        let isExcerptDisplay = poem?.isExcerptDisplay == true
 
         currentPoemKey = poem?.key
         currentPoem = poem
@@ -469,6 +505,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
                 } else {
                     contentStack.alphaValue = 1.0
                 }
+                updateExcerptControls(isExcerpt: isExcerptDisplay)
                 if !settings.showHoverControls {
                     hoverCapsule.alphaValue = 0
                 }
@@ -524,7 +561,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             headerView.update(attributedString: headerAttr, width: columnWidth, palette: palette)
 
             bodyView.customAccessibilityLabel = "\(locTitle)，\(locAuthor)"
-            if settings.longPoemMode == .excerpt {
+            if settings.longPoemMode == .excerpt && !isExcerptDisplay {
                 let excerptLimit = min(340.0, floor(screenFrame.height * 0.40))
                 let res = PoemAttributedBuilder.buildExcerptBody(
                     poem: poem,
@@ -548,7 +585,9 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
                 bodyView.update(attributedString: bodyAttr, width: columnWidth, palette: palette)
             }
         } else {
-            let msg = warnings.isEmpty ? localized("当前范围没有匹配的诗歌，请检查诗库范围设置或添加私人诗歌。") : warnings.joined(separator: "\n")
+            let msg = warnings.isEmpty
+                ? localized("当前范围内没有可轮播的诗歌，可在诗库浏览器的「管理」中恢复。")
+                : warnings.joined(separator: "\n")
             headerView.customAccessibilityLabel = ""
             headerView.update(attributedString: NSAttributedString(string: ""), width: columnWidth, palette: palette)
             bodyView.customAccessibilityLabel = localized("提示")
@@ -594,19 +633,22 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         } else {
             expandButton.isHidden = true
         }
+        if isExcerptDisplay {
+            expandButton.isHidden = true
+        }
 
         let eyebrowRowH = isMinimalHorizontal ? 0 : max(17, eyebrowView.contentHeight)
         let headerH = (isMinimalHorizontal || poem == nil) ? 0 : headerView.contentHeight
         let dividerH: CGFloat = (isMinimalHorizontal || poem == nil) ? 0 : 1
         let maxBodyHeight = max(140, floor(screenFrame.height * 0.60))
         var actualBodyHeight = bodyView.contentHeight
-        let scrollable = (settings.longPoemMode == .scroll) && (actualBodyHeight > maxBodyHeight)
+        let scrollable = (settings.longPoemMode == .scroll || isExcerptDisplay) && (actualBodyHeight > maxBodyHeight)
         let bodyRenderWidth = scrollable ? max(160, columnWidth - 14) : columnWidth
         if scrollable, let scrollableBodyAttr {
             bodyView.update(attributedString: scrollableBodyAttr, width: bodyRenderWidth, palette: palette)
             actualBodyHeight = bodyView.contentHeight
         }
-        let viewportHeight = (settings.longPoemMode == .excerpt)
+        let viewportHeight = (settings.longPoemMode == .excerpt && !isExcerptDisplay)
             ? actualBodyHeight
             : min(actualBodyHeight, maxBodyHeight)
         let expandRowH: CGFloat = isTruncatedExcerpt ? 24 : 0
@@ -743,8 +785,19 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             contentStack.alphaValue = 1.0
         }
 
+        updateExcerptControls(isExcerpt: isExcerptDisplay)
         if !settings.showHoverControls {
             hoverCapsule.alphaValue = 0
+        }
+    }
+
+    private func updateExcerptControls(isExcerpt: Bool) {
+        favButton.isEnabled = !isExcerpt
+        favButton.alphaValue = isExcerpt ? 0.32 : 1.0
+        favButton.toolTip = isExcerpt ? localized("旧摘不支持整首收藏") : localized("收藏 / 取消收藏")
+        copyButton.toolTip = isExcerpt ? localized("复制摘录") : localized("复制全文")
+        if isExcerpt {
+            expandButton.isHidden = true
         }
     }
 

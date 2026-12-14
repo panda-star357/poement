@@ -5,19 +5,23 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
     private let titleLabel = NSTextField(labelWithString: "")
     private let metaLabel = NSTextField(labelWithString: "")
     private let scrollView = NSScrollView()
-    private let textView = NSTextView()
+    private let textView = ExcerptTextView()
     private let favButton = NSButton(title: localized("收藏"), target: nil, action: nil)
     private let copyButton = NSButton(title: localized("复制全文"), target: nil, action: nil)
     private let authorButton = NSButton(title: localized("查看同作者作品"), target: nil, action: nil)
     private let closeButton = NSButton(title: localized("关闭"), target: nil, action: nil)
+    private let feedbackLabel = NSTextField(labelWithString: "")
+    private var feedbackWork: DispatchWorkItem?
 
     private var currentPoem: NormalizedPoem?
     private var currentSettings: AppSettings = AppSettings()
+    private var pendingExtract: (poem: NormalizedPoem, text: String, type: ExcerptTextType)?
 
     var onToggleFavorite: ((NormalizedPoem) -> Bool)?
     var onCopy: ((NormalizedPoem) -> Void)?
     var onViewAuthor: ((String, String) -> Void)?
     var onVisibilityChanged: ((Bool) -> Void)?
+    var onExtractExcerpt: ((NormalizedPoem, String, ExcerptTextType) -> Result<PoemExcerpt, Error>)?
 
     init() {
         super.init(
@@ -83,6 +87,8 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.textContainer?.widthTracksTextView = true
+        textView.onPrepareExtract = { [weak self] text in self?.prepareExtract(text: text) ?? false }
+        textView.onExtractSelection = { [weak self] in self?.performExtract() }
         scrollView.documentView = textView
         root.addSubview(scrollView)
 
@@ -117,10 +123,18 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
         spacer.translatesAutoresizingMaskIntoConstraints = false
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
+        feedbackLabel.translatesAutoresizingMaskIntoConstraints = false
+        feedbackLabel.font = NSFont.systemFont(ofSize: 11.5)
+        feedbackLabel.textColor = .secondaryLabelColor
+        feedbackLabel.lineBreakMode = .byTruncatingTail
+        feedbackLabel.isHidden = true
+        feedbackLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
         bar.addArrangedSubview(favButton)
         bar.addArrangedSubview(copyButton)
         bar.addArrangedSubview(authorButton)
         bar.addArrangedSubview(spacer)
+        bar.addArrangedSubview(feedbackLabel)
         bar.addArrangedSubview(closeButton)
         root.addSubview(bar)
 
@@ -219,6 +233,44 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
 
     func triggerViewAuthorForTesting() {
         actionAuthor()
+    }
+
+    var testingTextView: ExcerptTextView { textView }
+
+    @discardableResult
+    private func prepareExtract(text: String) -> Bool {
+        guard let poem = currentPoem else { return false }
+        let normalized = ExcerptTextNormalizer.normalizeLineEndings(text)
+        guard !ExcerptTextNormalizer.isBlank(normalized) else { return false }
+        pendingExtract = (poem, normalized, ExcerptTextClassifier.classify(selection: normalized, poem: poem))
+        return true
+    }
+
+    private func performExtract() {
+        guard let pending = pendingExtract else { return }
+        pendingExtract = nil
+        guard let onExtractExcerpt else { return }
+        switch onExtractExcerpt(pending.poem, pending.text, pending.type) {
+        case .success:
+            showFeedback(localized("已摘录"))
+        case .failure(let error):
+            if let storeError = error as? ExcerptStoreError, case .duplicate = storeError {
+                showFeedback(localized("已在私人诗摘中"))
+            } else {
+                showFeedback(localized("摘录失败：%@", String(describing: error.localizedDescription)))
+            }
+        }
+    }
+
+    private func showFeedback(_ text: String) {
+        feedbackWork?.cancel()
+        feedbackLabel.stringValue = text
+        feedbackLabel.isHidden = false
+        let work = DispatchWorkItem { [weak self] in
+            self?.feedbackLabel.isHidden = true
+        }
+        feedbackWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
     }
 
     @objc private func actionFav() {

@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "libraryVersion": "2026.12.1",
+  "revisionDate": "2026-12-14",
+  "revisionNotes": [
+    "校订 7 首唐诗中的单字方括号，保留正确正文与文学异文。",
+    "修复黄庭坚《鼓笛令》中的 U+FFFD 乱码，恢复「𡱰磨」。",
+    "修复鲁迅《影的告别》、戴望舒《林下的小语》《对于天的怀乡病》中的 U+FFFF 缺字，补回「于」。"
+  ],
+  "publicPoems": {
+    "file": "public-poems.json",
+    "sha256": "3ce1acb806e8f1cd3746cbcbf9cca0d12da7c8f29f2eddd14ab92e087e602906",
+    "entryCount": 2448,
+    "idSetSha256": "ba575930f5ceec34afceff129ed7647f326e3d490148162e81f3179704e03927"
+  },
+  "notices": {
+    "file": "THIRD-PARTY-NOTICES.txt",
+    "sha256": "9e469892c6b79ceabbec941e832c165851b4d302112b3ccbaee1798f1f9678be"
+  },
+  "knownOfficialLibraries": [
+    {
+      "sha256": "1a4b88c34dded01c3097af99f30c3992a7533299262ac4b17804b99e402d8915",
+      "entryCount": 2448,
+      "versions": [
+        "v1.0.0",
+        "v1.3.0",
+        "v1.3.1",
+        "v1.4.0",
+        "v1.4.1",
+        "v1.4.2",
+        "v1.4.3",
+        "v1.5.0",
+        "v1.6.0"
+      ]
+    }
+  ],
+  "knownOfficialNotices": [
+    "7002c4be61010582652e93df1cbd64b2653854527db77258c81184514cb82b37",
+    "b3955da68d65a8c1a7f3f6156cd30a9f43343d847ac6a9ee7df00f9792fb3fea"
+  ]
+}

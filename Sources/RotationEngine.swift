@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 enum PinOption: Equatable {
@@ -15,6 +16,14 @@ enum PinOption: Equatable {
         case .untilManual: return localized("直到手动解除")
         }
     }
+}
+
+/// Whether a management file could be read.  A missing or unreadable file is
+/// an unknown state, not proof that its records were deleted.
+enum LibraryFileLoadState: Equatable {
+    case loaded
+    case missing
+    case failed
 }
 
 final class RotationEngine {
@@ -43,6 +52,34 @@ final class RotationEngine {
     private(set) var sessionHistoryIndex: Int = -1
     private(set) var lastChangedAt: Date = .distantPast
 
+    // Private excerpts and optional "revisit past excerpts" state.
+    private(set) var excerpts: [PoemExcerpt] = []
+    private(set) var excerptStoreWarning: String?
+    private var excerptFileData: Data?
+    private var revisitState = RevisitStateFile()
+    private(set) var currentExcerpt: PoemExcerpt?
+
+    // User management preferences and the private recycle bin.  These are
+    // independent of public-poems.json and of private poem records.
+    private(set) var preferences = PoemPreferencesFile()
+    private var preferencesData: Data?
+    private(set) var excludedKeySet: Set<String> = []
+    private(set) var hiddenKeySet: Set<String> = []
+    private(set) var recycleEntries: [RecycleEntry] = []
+    private var recycleData: Data?
+    private(set) var privateLibraryLoadState: LibraryFileLoadState = .missing
+    private(set) var recycleBinLoadState: LibraryFileLoadState = .missing
+    private(set) var managementWarning: String?
+    private(set) var managementStateUnavailable = false
+    private(set) var lastRemovedExcerpt: PoemExcerpt?
+    private var lastRemovedExcerptIndex: Int = 0
+    var nowProvider: () -> Date = { Date() }
+    var randomProvider: () -> Double = { Double.random(in: 0..<1) }
+    var onExcerptsChanged: (() -> Void)?
+    var onRevisitExcerptDisplay: ((PoemExcerpt?) -> Void)?
+
+    var canUndoExcerptRemoval: Bool { lastRemovedExcerpt != nil }
+
     // Interaction & temporary pin pause states
     private(set) var isHoverPaused: Bool = false
     private(set) var isScrollPaused: Bool = false
@@ -53,11 +90,13 @@ final class RotationEngine {
     private var pinExpireTimer: Timer?
     private var rotationTimer: Timer?
 
-    private var dirFD: CInt = -1
-    private var dirSource: DispatchSourceFileSystemObject?
-    private var debounceWorkItem: DispatchWorkItem?
-    private var lastPubMod: Date?
-    private var lastPrivMod: Date?
+    private var dirWatcher: FileSystemWatcher?
+    private var publicWatcher: FileSystemWatcher?
+    private var privateWatcher: FileSystemWatcher?
+    private var watchDebounceWorkItem: DispatchWorkItem?
+    private var lastPublicWatchState: WatchedFileState = .missing
+    private var lastPrivateWatchState: WatchedFileState = .missing
+    private var isWatchingLibrary = false
     private let maxSessionHistory = 100
     private let maxRecentDedup = 300
     private let persistChanges: Bool
@@ -147,9 +186,7 @@ final class RotationEngine {
         pinExpireTimer = nil
         hoverResumeWork?.cancel()
         scrollResumeWork?.cancel()
-        debounceWorkItem?.cancel()
-        dirSource?.cancel()
-        dirSource = nil
+        stopWatchingLibrary()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
@@ -159,6 +196,10 @@ final class RotationEngine {
 
     func handleSystemWake(now: Date = Date()) {
         checkPinExpiration()
+        guard !managementStateUnavailable else {
+            showManagementUnavailableState()
+            return
+        }
         guard !isEffectivelyPaused else { return }
         let elapsed = now.timeIntervalSince(lastChangedAt)
         if elapsed >= settings.intervalMinutes * 60.0 {
@@ -168,6 +209,10 @@ final class RotationEngine {
     }
 
     private func restoreInitialPoemOrAdvance() {
+        guard !managementStateUnavailable else {
+            showManagementUnavailableState()
+            return
+        }
         let pool = filteredPool()
         let poolByKey = Dictionary(uniqueKeysWithValues: pool.map { ($0.key, $0) })
 
@@ -197,8 +242,10 @@ final class RotationEngine {
         return false
     }
 
-    func reloadLibraries(advanceIfNeeded: Bool = false) {
-        libraryDir = LibraryStore.resolveLibraryDirectory()
+    func reloadLibraries(advanceIfNeeded: Bool = false, resolveDirectory: Bool = true) {
+        if resolveDirectory {
+            libraryDir = LibraryStore.resolveLibraryDirectory()
+        }
         var newWarnings: [String] = []
         let prevPublic = publicPoems
         let prevPrivate = privatePoems
@@ -221,7 +268,9 @@ final class RotationEngine {
         if FileManager.default.fileExists(atPath: privURL.path) {
             do {
                 loadedPriv = try LibraryStore.loadLibrary(from: privURL, origin: .privateLib)
+                privateLibraryLoadState = .loaded
             } catch {
+                privateLibraryLoadState = .failed
                 if !prevPrivate.isEmpty {
                     loadedPriv = prevPrivate
                     newWarnings.append(localized("my-poems.json 加载失败（已保留上次有效诗库）：%@", String(describing: error.localizedDescription)))
@@ -229,12 +278,33 @@ final class RotationEngine {
                     newWarnings.append("my-poems.json：\(error.localizedDescription)")
                 }
             }
+        } else {
+            privateLibraryLoadState = .missing
+            if !prevPrivate.isEmpty {
+                // A missing file can be a transient state during an atomic replace.
+                // Keep the last valid private library until the file reappears.
+                loadedPriv = prevPrivate
+                newWarnings.append(localized("my-poems.json 不存在（已保留上次有效私人诗库）"))
+            }
         }
 
         publicPoems = loadedPub
         privatePoems = loadedPriv
         allPoems = loadedPub + loadedPriv
         poemsByKey = Dictionary(uniqueKeysWithValues: allPoems.map { ($0.key, $0) })
+        let wasManagementUnavailable = managementStateUnavailable
+        loadManagementState()
+        if let managementWarning {
+            newWarnings.append(managementWarning)
+        }
+        loadExcerptState()
+        if let excerptStoreWarning {
+            newWarnings.append(excerptStoreWarning)
+        }
+        if privateLibraryLoadState != .loaded,
+           excerpts.contains(where: { $0.poemOrigin == PoemOrigin.privateLib.rawValue && !$0.isSourceDetached }) {
+            newWarnings.append(localized("私人诗库暂不可用，旧摘来源暂不解析；诗摘内容仍保留。"))
+        }
         _searchIndex = nil
         if settings.seasonalSelection {
             if persistChanges {
@@ -246,11 +316,25 @@ final class RotationEngine {
             seasonalIndex.clear()
         }
         warnings = newWarnings
-        lastPubMod = fileModDate(pubURL)
-        lastPrivMod = fileModDate(privURL)
 
         rebuildFavoriteKeys()
+        let removedCurrent = pruneHiddenFromHistory()
         onLibraryReloaded?()
+        onExcerptsChanged?()
+
+        if managementStateUnavailable {
+            showManagementUnavailableState()
+            return
+        }
+
+        if currentExcerpt != nil {
+            // Keep the excerpt card visible while refreshing the underlying
+            // poem/history.  Do not let a library reload replace it.
+            if let cur = currentPoem, let updated = allPoems.first(where: { $0.key == cur.key }) {
+                sessionHistory[sessionHistoryIndex] = updated
+            }
+            return
+        }
 
         if let cur = currentPoem {
             let pool = filteredPool()
@@ -259,13 +343,566 @@ final class RotationEngine {
                 onPoemChanged?(updated, warnings, false)
                 return
             }
+            // The displayed poem no longer exists in the loaded pool (for
+            // example, a public-library revision removed it).  Move to a
+            // valid poem instead of leaving a stale card on screen.
+            next(isManual: false)
+            return
+        }
+
+        if wasManagementUnavailable {
+            rescheduleTimer()
+            if currentPoem == nil {
+                restoreInitialPoemOrAdvance()
+                return
+            }
+        }
+
+        if removedCurrent && currentPoem == nil && !filteredPool().isEmpty {
+            next(isManual: false)
+            return
         }
 
         if advanceIfNeeded {
             next(isManual: false)
-        } else if currentPoem != nil {
-            onPoemChanged?(currentPoem, warnings, false)
         }
+    }
+
+    // MARK: - Private excerpts
+
+    private func loadExcerptState() {
+        let stateDir = LibraryStore.stateDir
+        switch PoemExcerptStore.load(from: stateDir) {
+        case .success(let pair):
+            excerpts = pair.0.excerpts
+            excerptFileData = pair.1
+            excerptStoreWarning = nil
+        case .failure(let error):
+            excerpts = []
+            excerptFileData = nil
+            excerptStoreWarning = error.localizedDescription
+        }
+        revisitState = RevisitStateStore.load(from: stateDir)
+        reconcileExcerptSources()
+        if managementStateUnavailable, currentExcerpt != nil {
+            currentExcerpt = nil
+            onRevisitExcerptDisplay?(nil)
+        }
+        if let current = currentExcerpt {
+            let stillExists = excerpts.contains { $0.id == current.id }
+            let sourceEligible = excerptSourceIsEligible(current)
+            if !stillExists || !sourceEligible {
+                currentExcerpt = nil
+                onRevisitExcerptDisplay?(nil)
+            }
+        }
+    }
+
+    /// Adds stable private-source identities to older excerpts when reliable
+    /// evidence exists.  It never turns a temporary load failure or a missing
+    /// file into a permanent detachment: detachment is reserved for explicit
+    /// destructive actions (permanent delete / empty trash / import undo).
+    private func reconcileExcerptSources() {
+        guard !excerpts.isEmpty else { return }
+        // While the private library is missing or unreadable, the current
+        // absence of a poem is not evidence of deletion.  Do not write any
+        // migration or detachment state during this period.
+        guard privateLibraryLoadState == .loaded else { return }
+        var updated = excerpts
+        var changed = false
+        for index in updated.indices {
+            let excerpt = updated[index]
+            guard excerpt.poemOrigin == PoemOrigin.privateLib.rawValue,
+                  !excerpt.isSourceDetached,
+                  excerpt.sourceIdentityFingerprint == nil else { continue }
+
+            if let source = poemsByKey[excerpt.poemKey],
+               let identity = ExcerptSourceIdentity.reliableIdentity(for: excerpt, poem: source) {
+                updated[index] = excerpt.withSource(
+                    identity: identity,
+                    fingerprint: excerpt.sourceFingerprint ?? ExcerptSourceIdentity.fingerprint(for: source),
+                    detached: excerpt.sourceDetached
+                )
+                changed = true
+                continue
+            }
+
+            // The work may be waiting in the recycle bin.  A recoverable
+            // record is not a confirmed deletion and may supply the missing
+            // identity.  An unreadable recycle bin is unknown, not empty.
+            guard recycleBinLoadState == .loaded else { continue }
+            let candidates = recycleEntries.filter { $0.poemKey == excerpt.poemKey }
+            let matches = candidates.compactMap { entry -> (RecycleEntry, String)? in
+                guard let identity = ExcerptSourceIdentity.reliableIdentity(for: excerpt, entry: entry) else {
+                    return nil
+                }
+                return (entry, identity)
+            }
+            guard matches.count == 1, let match = matches.first else { continue }
+            updated[index] = excerpt.withSource(
+                identity: match.1,
+                fingerprint: excerpt.sourceFingerprint ?? ExcerptSourceIdentity.fingerprint(for: match.0),
+                detached: excerpt.sourceDetached
+            )
+            changed = true
+        }
+        guard changed else { return }
+        excerpts = updated
+        if let current = currentExcerpt, let refreshed = updated.first(where: { $0.id == current.id }) {
+            currentExcerpt = refreshed
+        }
+        do {
+            let file = ExcerptStoreFile(version: 1, excerpts: updated)
+            try PoemExcerptStore.save(file, to: LibraryStore.stateDir, previousData: excerptFileData)
+            excerptFileData = try? Data(contentsOf: PoemExcerptStore.fileURL(in: LibraryStore.stateDir))
+        } catch {
+            excerptStoreWarning = localized("私人诗摘来源关联保存失败：%@", error.localizedDescription)
+        }
+        onExcerptsChanged?()
+    }
+
+    private func detachExcerpts(for entries: [RecycleEntry], persist: Bool) -> Result<Int, Error> {
+        guard !entries.isEmpty else { return .success(0) }
+        var updated = excerpts
+        var changed = 0
+        for index in updated.indices {
+            let excerpt = updated[index]
+            guard excerpt.poemOrigin == PoemOrigin.privateLib.rawValue,
+                  !excerpt.isSourceDetached else { continue }
+            let matchesEntry = entries.contains { entry in
+                guard entry.poemKey == excerpt.poemKey else { return false }
+                if let identity = excerpt.sourceIdentityFingerprint {
+                    return ExcerptSourceIdentity.identityFingerprint(for: entry) == identity
+                }
+                // Migration for pre-identity excerpts: use the exact full-body
+                // snapshot, or title/author plus quoted-text evidence.  A bare
+                // ID match must never detach a different same-ID work.
+                return ExcerptSourceIdentity.reliableIdentity(for: excerpt, entry: entry) != nil
+            }
+            guard matchesEntry else { continue }
+            updated[index] = excerpt.withSource(
+                identity: excerpt.sourceIdentityFingerprint,
+                fingerprint: excerpt.sourceFingerprint,
+                detached: true
+            )
+            changed += 1
+        }
+        guard changed > 0 else { return .success(0) }
+        excerpts = updated
+        if let current = currentExcerpt, let refreshed = updated.first(where: { $0.id == current.id }) {
+            currentExcerpt = refreshed
+            onRevisitExcerptDisplay?(refreshed)
+        }
+        if persist {
+            do {
+                let file = ExcerptStoreFile(version: 1, excerpts: updated)
+                try PoemExcerptStore.save(file, to: LibraryStore.stateDir, previousData: excerptFileData)
+                excerptFileData = try? Data(contentsOf: PoemExcerptStore.fileURL(in: LibraryStore.stateDir))
+            } catch {
+                return .failure(error)
+            }
+        }
+        onExcerptsChanged?()
+        return .success(changed)
+    }
+
+    /// Explicit private removal (for example "undo import") is a confirmed
+    /// deletion.  Unlike an unreadable or temporarily missing library file it
+    /// may detach matching excerpts permanently.
+    @discardableResult
+    func detachExcerptsForPrivateRemoval(poemKeys: Set<String>) -> Result<Int, Error> {
+        guard !poemKeys.isEmpty else { return .success(0) }
+        var updated = excerpts
+        var changed = 0
+        for index in updated.indices {
+            let excerpt = updated[index]
+            guard excerpt.poemOrigin == PoemOrigin.privateLib.rawValue,
+                  !excerpt.isSourceDetached,
+                  poemKeys.contains(excerpt.poemKey) else { continue }
+            if let poem = poemsByKey[excerpt.poemKey],
+               ExcerptSourceIdentity.reliableIdentity(for: excerpt, poem: poem) == nil {
+                continue
+            }
+            updated[index] = excerpt.withSource(
+                identity: excerpt.sourceIdentityFingerprint,
+                fingerprint: excerpt.sourceFingerprint,
+                detached: true
+            )
+            changed += 1
+        }
+        guard changed > 0 else { return .success(0) }
+        excerpts = updated
+        if let current = currentExcerpt, let refreshed = updated.first(where: { $0.id == current.id }) {
+            currentExcerpt = refreshed
+            onRevisitExcerptDisplay?(refreshed)
+        }
+        do {
+            let file = ExcerptStoreFile(version: 1, excerpts: updated)
+            try PoemExcerptStore.save(file, to: LibraryStore.stateDir, previousData: excerptFileData)
+            excerptFileData = try? Data(contentsOf: PoemExcerptStore.fileURL(in: LibraryStore.stateDir))
+        } catch {
+            return .failure(error)
+        }
+        onExcerptsChanged?()
+        return .success(changed)
+    }
+
+    private func restoreExcerptDetachment(_ previous: [String: Bool?]) {
+        guard !previous.isEmpty else { return }
+        var updated = excerpts
+        for index in updated.indices where previous[updated[index].id] != nil {
+            let excerpt = updated[index]
+            updated[index] = excerpt.withSource(
+                identity: excerpt.sourceIdentityFingerprint,
+                fingerprint: excerpt.sourceFingerprint,
+                detached: previous[excerpt.id] ?? false
+            )
+        }
+        excerpts = updated
+        do {
+            let file = ExcerptStoreFile(version: 1, excerpts: updated)
+            try PoemExcerptStore.save(file, to: LibraryStore.stateDir, previousData: excerptFileData)
+            excerptFileData = try? Data(contentsOf: PoemExcerptStore.fileURL(in: LibraryStore.stateDir))
+        } catch {
+            excerptStoreWarning = localized("私人诗摘来源关联恢复失败：%@", error.localizedDescription)
+        }
+        onExcerptsChanged?()
+    }
+
+    private func loadManagementState() {
+        let stateDir = LibraryStore.stateDir
+        var messages: [String] = []
+
+        switch PoemPreferencesStore.load(from: stateDir) {
+        case .success(let pair):
+            preferences = pair.0
+            preferencesData = pair.1
+            excludedKeySet = Set(pair.0.excludedPoemKeys)
+            hiddenKeySet = Set(pair.0.hiddenPoemKeys)
+            managementStateUnavailable = false
+        case .failure(let error):
+            preferences = PoemPreferencesFile()
+            preferencesData = nil
+            excludedKeySet = []
+            hiddenKeySet = []
+            managementStateUnavailable = true
+            messages.append(localized("管理偏好读取失败，已停止自动展示并保留原文件：%@", error.localizedDescription))
+        }
+
+        // Recycle records are scoped to the effective library directory.  A
+        // file left in the app-support directory by an intermediate build is
+        // preserved but never merged or cleared automatically.
+        let stateRecycleURL = PoemManagementFiles.recycleURL(in: stateDir)
+        if libraryDir.standardizedFileURL != stateDir.standardizedFileURL,
+           FileManager.default.fileExists(atPath: stateRecycleURL.path) {
+            messages.append(localized("检测到应用状态目录中的回收站文件，已保留但未使用；当前使用诗库目录。"))
+        }
+
+        switch RecycleBinStore.load(from: libraryDir) {
+        case .success(let pair):
+            recycleBinLoadState = .loaded
+            var file = pair.0
+            var data = pair.1
+            let privateURL = libraryDir.appendingPathComponent("my-poems.json")
+            if file.pendingOperation != nil, FileManager.default.fileExists(atPath: privateURL.path) {
+                do {
+                    let privateSnapshot = try PoemManagementStore.readPrivate(in: libraryDir)
+                    let reconciled = RecycleBinStore.reconcile(
+                        file,
+                        privateObjects: privateSnapshot.objectsByID,
+                        in: libraryDir,
+                        previousData: data
+                    )
+                    file = reconciled.0
+                    data = reconciled.1
+                    messages.append(contentsOf: reconciled.2)
+                } catch {
+                    messages.append(localized("回收站恢复检查失败：%@", error.localizedDescription))
+                }
+            }
+            recycleEntries = file.entries
+            recycleData = data
+        case .failure(let error):
+            recycleBinLoadState = .failed
+            recycleEntries = []
+            recycleData = nil
+            messages.append(localized("回收站读取失败：%@", error.localizedDescription))
+        }
+
+        managementWarning = messages.isEmpty ? nil : messages.joined(separator: "\n")
+    }
+
+    private func excerptSourceIsEligible(_ excerpt: PoemExcerpt) -> Bool {
+        guard let source = excerptSourcePoem(for: excerpt) else { return false }
+        return !hiddenKeySet.contains(source.key) && !excludedKeySet.contains(source.key)
+    }
+
+    func isHidden(_ poem: NormalizedPoem?) -> Bool {
+        guard let poem else { return false }
+        return hiddenKeySet.contains(poem.key)
+    }
+
+    func isExcluded(_ poem: NormalizedPoem?) -> Bool {
+        guard let poem else { return false }
+        return excludedKeySet.contains(poem.key)
+    }
+
+    private func isReadable(_ poem: NormalizedPoem) -> Bool {
+        poem.hasReadableContent(
+            readingMode: settings.readingMode,
+            showTranslation: settings.showTranslation,
+            foreignMode: settings.foreignDisplayMode
+        )
+    }
+
+    private func scopedPoems(for targetScope: PoemScope, authorOverride: String? = nil) -> [NormalizedPoem] {
+        switch targetScope {
+        case .all:
+            return allPoems
+        case .modernAndContemporary:
+            return allPoems.filter { $0.group == .modernChinese || $0.group == .privateModern }
+        case .privateOnly:
+            return privatePoems
+        case .classical:
+            return publicPoems.filter { $0.group == .classical }
+        case .songCiMasters:
+            return publicPoems.filter { $0.isSongCiMaster }
+        case .foreign:
+            return publicPoems.filter { $0.group == .foreign }
+        case .favorites:
+            return allPoems.filter { favoriteKeys.contains($0.key) }
+        case .author:
+            let targetAuthor = authorOverride ?? settings.pinnedAuthor ?? ""
+            return targetAuthor.isEmpty ? allPoems : allPoems.filter { $0.author == targetAuthor }
+        }
+    }
+
+    /// Manual browsing hides logically removed poems but still includes poems
+    /// the user has merely excluded from automatic rotation.
+    func browsablePool(for scope: PoemScope? = nil, authorOverride: String? = nil) -> [NormalizedPoem] {
+        guard !managementStateUnavailable else { return [] }
+        let targetScope = scope ?? settings.scope
+        return scopedPoems(for: targetScope, authorOverride: authorOverride).filter {
+            !hiddenKeySet.contains($0.key) && isReadable($0)
+        }
+    }
+
+    /// Automatic rotation additionally excludes "不再轮播" poems.
+    func filteredPool(for scope: PoemScope? = nil, authorOverride: String? = nil) -> [NormalizedPoem] {
+        browsablePool(for: scope, authorOverride: authorOverride).filter {
+            !excludedKeySet.contains($0.key)
+        }
+    }
+
+    func count(for scope: PoemScope) -> Int {
+        filteredPool(for: scope).count
+    }
+
+    func browsableCount(for scope: PoemScope) -> Int {
+        browsablePool(for: scope).count
+    }
+
+    func excerptSourcePoem(for excerpt: PoemExcerpt) -> NormalizedPoem? {
+        guard !excerpt.isSourceDetached,
+              let poem = poemsByKey[excerpt.poemKey] else { return nil }
+        if poem.origin == .privateLib {
+            // A missing or unreadable private library is an unknown state.
+            // Stop source navigation and automatic revisit display, but keep
+            // the excerpt association intact for when the file returns.
+            guard privateLibraryLoadState == .loaded else { return nil }
+            if let identity = excerpt.sourceIdentityFingerprint {
+                // Identity is id + canonical title/author.  A body revision
+                // (including the quoted line) is a version change, not a new
+                // work, so it must not break the association.
+                return identity == ExcerptSourceIdentity.identityFingerprint(for: poem) ? poem : nil
+            }
+            // Pre-identity excerpts need reliable evidence, never an ID-only
+            // match.  A successful reconcile normally fills the identity in
+            // before this lookup.
+            return ExcerptSourceIdentity.reliableIdentity(for: excerpt, poem: poem) != nil ? poem : nil
+        }
+        return poem
+    }
+
+    @discardableResult
+    func addExcerpt(
+        poem: NormalizedPoem,
+        selectedText: String,
+        textType: ExcerptTextType = .unknown,
+        settings: AppSettings? = nil,
+        now: Date = Date()
+    ) -> Result<PoemExcerpt, Error> {
+        let normalized = ExcerptTextNormalizer.normalizeLineEndings(selectedText)
+        guard !ExcerptTextNormalizer.isBlank(normalized) else {
+            return .failure(ExcerptStoreError.emptySelection)
+        }
+        let effectiveSettings = settings ?? self.settings
+        let fMode = poem.effectiveForeignMode(settings: effectiveSettings)
+        let title = poem.localizedTitle(readingMode: effectiveSettings.readingMode, foreignMode: fMode)
+        let author = poem.localizedAuthor(readingMode: effectiveSettings.readingMode, foreignMode: fMode)
+        let resolvedType = textType == .unknown
+            ? ExcerptTextClassifier.classify(selection: normalized, poem: poem)
+            : textType
+        let excerpt = PoemExcerpt(
+            id: UUID().uuidString.lowercased(),
+            createdAt: now,
+            poemKey: poem.key,
+            poemOrigin: poem.origin.rawValue,
+            poemID: poem.id,
+            title: title,
+            author: author,
+            originalTitle: poem.title,
+            originalAuthor: poem.author,
+            text: normalized,
+            textType: resolvedType,
+            language: poem.language,
+            translator: poem.translationCredit,
+            sourceCollection: poem.sourceCollection,
+            sourceNumber: poem.sourceNumber,
+            sourceTextSnapshot: poem.language == "zh" ? nil : poem.text,
+            translationSnapshot: poem.language == "zh" ? nil : poem.translation,
+            sourceIdentityFingerprint: poem.origin == .privateLib ? ExcerptSourceIdentity.identityFingerprint(for: poem) : nil,
+            sourceFingerprint: poem.origin == .privateLib ? ExcerptSourceIdentity.fingerprint(for: poem) : nil,
+            sourceDetached: false
+        )
+        do {
+            let stateDir = LibraryStore.stateDir
+            let updated = try PoemExcerptStore.add(excerpt, to: stateDir, previousData: excerptFileData)
+            excerpts = updated.excerpts
+            excerptFileData = try? Data(contentsOf: PoemExcerptStore.fileURL(in: stateDir))
+            excerptStoreWarning = nil
+            lastRemovedExcerpt = nil
+            onExcerptsChanged?()
+            return .success(excerpt)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func removeExcerpt(id: String) -> Result<PoemExcerpt, Error> {
+        do {
+            let stateDir = LibraryStore.stateDir
+            let (updated, removed, index) = try PoemExcerptStore.remove(
+                id: id,
+                from: stateDir,
+                previousData: excerptFileData
+            )
+            excerpts = updated.excerpts
+            excerptFileData = try? Data(contentsOf: PoemExcerptStore.fileURL(in: stateDir))
+            lastRemovedExcerpt = removed
+            lastRemovedExcerptIndex = index
+            if currentExcerpt?.id == id {
+                dismissExcerpt(restorePoem: true)
+            }
+            onExcerptsChanged?()
+            return .success(removed)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func undoLastExcerptRemoval() -> Result<PoemExcerpt, Error> {
+        guard let removed = lastRemovedExcerpt else {
+            return .failure(ExcerptStoreError.notFound)
+        }
+        do {
+            let stateDir = LibraryStore.stateDir
+            let updated = try PoemExcerptStore.insert(
+                removed,
+                at: lastRemovedExcerptIndex,
+                in: stateDir,
+                previousData: excerptFileData
+            )
+            excerpts = updated.excerpts
+            excerptFileData = try? Data(contentsOf: PoemExcerptStore.fileURL(in: stateDir))
+            lastRemovedExcerpt = nil
+            onExcerptsChanged?()
+            return .success(removed)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func shouldShowRevisitExcerpt(at now: Date) -> Bool {
+        guard !managementStateUnavailable,
+              settings.revisitExcerptsEnabled,
+              settings.scope == .all,
+              !isEffectivelyPaused,
+              currentExcerpt == nil,
+              revisitState.autoRotationCount >= 20 else {
+            return false
+        }
+        let today = ExcerptDateFormatter.dayKey(for: now)
+        guard revisitState.lastRevisitDay != today else { return false }
+        return !revisitCandidates(at: now).isEmpty
+    }
+
+    private func revisitCandidates(at now: Date) -> [PoemExcerpt] {
+        excerpts.filter { excerpt in
+            guard excerptSourceIsEligible(excerpt) else { return false }
+            guard now.timeIntervalSince(excerpt.createdAt) >= 7 * 24 * 60 * 60 else { return false }
+            if let last = revisitState.excerptLastShownAt[excerpt.id],
+               now.timeIntervalSince(last) < 30 * 24 * 60 * 60 {
+                return false
+            }
+            return true
+        }
+    }
+
+    private func pickRevisitExcerpt(at now: Date) -> PoemExcerpt? {
+        guard shouldShowRevisitExcerpt(at: now) else { return nil }
+        let candidates = revisitCandidates(at: now)
+        guard !candidates.isEmpty else { return nil }
+        guard randomProvider() < 0.05 else { return nil }
+        let index = min(candidates.count - 1, max(0, Int(randomProvider() * Double(candidates.count))))
+        return candidates[index]
+    }
+
+    private func showRevisitExcerpt(_ excerpt: PoemExcerpt, at now: Date) {
+        currentExcerpt = excerpt
+        revisitState.lastRevisitDay = ExcerptDateFormatter.dayKey(for: now)
+        revisitState.excerptLastShownAt[excerpt.id] = now
+        saveRevisitState()
+        onRevisitExcerptDisplay?(excerpt)
+    }
+
+    func dismissExcerpt(restorePoem: Bool) {
+        guard currentExcerpt != nil else { return }
+        currentExcerpt = nil
+        onRevisitExcerptDisplay?(nil)
+        if restorePoem {
+            onPoemChanged?(currentPoem, warnings, false)
+            rescheduleTimer()
+        }
+    }
+
+    private func saveRevisitState() {
+        revisitState.version = 1
+        RevisitStateStore.save(revisitState, to: LibraryStore.stateDir)
+    }
+
+    var testingRevisitState: RevisitStateFile { revisitState }
+    var testingRevisitCandidateIDs: [String] {
+        revisitCandidates(at: Date(timeIntervalSince1970: 1_800_000_000)).map(\.id)
+    }
+
+    @discardableResult
+    func testingShowExcerpt(id: String, at date: Date = Date()) -> Bool {
+        guard let excerpt = excerpts.first(where: { $0.id == id }) else { return false }
+        showRevisitExcerpt(excerpt, at: date)
+        return true
+    }
+
+    private func showManagementUnavailableState() {
+        if currentExcerpt != nil {
+            currentExcerpt = nil
+            onRevisitExcerptDisplay?(nil)
+        }
+        sessionHistory = []
+        sessionHistoryIndex = -1
+        onPoemChanged?(nil, warnings, true)
     }
 
     private func rebuildFavoriteKeys() {
@@ -331,48 +968,346 @@ final class RotationEngine {
         return .success(makeFav)
     }
 
-    func filteredPool(for scope: PoemScope? = nil, authorOverride: String? = nil) -> [NormalizedPoem] {
-        let targetScope = scope ?? settings.scope
-        let scoped: [NormalizedPoem]
-        switch targetScope {
-        case .all:
-            scoped = allPoems
-        case .modernAndContemporary:
-            scoped = allPoems.filter { $0.group == .modernChinese || $0.group == .privateModern }
-        case .privateOnly:
-            scoped = privatePoems
-        case .classical:
-            scoped = publicPoems.filter { $0.group == .classical }
-        case .songCiMasters:
-            scoped = publicPoems.filter { $0.isSongCiMaster }
-        case .foreign:
-            scoped = publicPoems.filter { $0.group == .foreign }
-        case .favorites:
-            scoped = allPoems.filter { favoriteKeys.contains($0.key) }
-        case .author:
-            let targetAuthor = authorOverride ?? settings.pinnedAuthor ?? ""
-            scoped = targetAuthor.isEmpty ? allPoems : allPoems.filter { $0.author == targetAuthor }
+    @discardableResult
+    func setFavorites(_ poems: [NormalizedPoem], isFavorite makeFav: Bool) -> Result<Int, Error> {
+        let unique = Dictionary(poems.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first }).values
+        guard !unique.isEmpty else { return .success(0) }
+        let prevKeys = favoriteKeys
+        let prevRecord = favoritesRecord
+        var changed = 0
+
+        for poem in unique {
+            let wasFav = favoriteKeys.contains(poem.key)
+            guard wasFav != makeFav else { continue }
+            changed += 1
+            if makeFav {
+                favoriteKeys.insert(poem.key)
+                favoritesRecord.unfavorited.removeAll { $0 == poem.key }
+                if !favoritesRecord.favorited.contains(poem.key) {
+                    favoritesRecord.favorited.append(poem.key)
+                }
+            } else {
+                favoriteKeys.remove(poem.key)
+                favoritesRecord.favorited.removeAll { $0 == poem.key }
+                if poem.defaultFavorite && !favoritesRecord.unfavorited.contains(poem.key) {
+                    favoritesRecord.unfavorited.append(poem.key)
+                }
+            }
         }
-        let fMode = settings.foreignDisplayMode
-        return scoped.filter {
-            $0.hasReadableContent(readingMode: settings.readingMode, showTranslation: settings.showTranslation, foreignMode: fMode)
+        guard changed > 0 else { return .success(0) }
+
+        if persistChanges {
+            do {
+                try LibraryStore.saveFavoritesRecord(favoritesRecord)
+            } catch {
+                favoriteKeys = prevKeys
+                favoritesRecord = prevRecord
+                let msg = localized("收藏状态保存失败，已恢复原状态：%@", error.localizedDescription)
+                onSaveError?(msg)
+                return .failure(error)
+            }
+        }
+
+        if settings.scope == .favorites, let cur = currentPoem, !favoriteKeys.contains(cur.key) {
+            next(isManual: true)
+        } else {
+            onPoemChanged?(currentPoem, warnings, false)
+        }
+        onLibraryReloaded?()
+        return .success(changed)
+    }
+
+    // MARK: - Management preferences
+
+    private func savePreferences(
+        mutating: (inout PoemPreferencesFile) -> Void
+    ) -> Result<Bool, Error> {
+        guard !managementStateUnavailable else {
+            return .failure(PoemManagementError.corruptExisting(localized("管理偏好不可用，已拒绝覆盖原文件")))
+        }
+        var updated = preferences
+        mutating(&updated)
+        updated.version = 1
+        let newExcluded = Set(updated.excludedPoemKeys)
+        let newHidden = Set(updated.hiddenPoemKeys)
+        guard newExcluded != excludedKeySet || newHidden != hiddenKeySet else {
+            return .success(false)
+        }
+        if persistChanges {
+            do {
+                let data = try PoemPreferencesStore.save(updated, to: LibraryStore.stateDir, previousData: preferencesData)
+                preferencesData = data
+            } catch {
+                onSaveError?(localized("管理偏好保存失败，已保留原状态：%@", error.localizedDescription))
+                return .failure(error)
+            }
+        }
+        preferences = updated
+        excludedKeySet = newExcluded
+        hiddenKeySet = newHidden
+        return .success(true)
+    }
+
+    @discardableResult
+    func setExcluded(_ poems: [NormalizedPoem], isExcluded: Bool, switchAwayIfCurrent: Bool = true) -> Result<Int, Error> {
+        let keys = Set(poems.map(\.key))
+        guard !keys.isEmpty else { return .success(0) }
+        let changedKeys = keys.filter { excludedKeySet.contains($0) != isExcluded }
+        guard !changedKeys.isEmpty else { return .success(0) }
+
+        switch savePreferences(mutating: { file in
+            var set = Set(file.excludedPoemKeys)
+            if isExcluded {
+                set.formUnion(changedKeys)
+            } else {
+                set.subtract(changedKeys)
+            }
+            file.excludedPoemKeys = Array(set).sorted()
+        }) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let wrote):
+            if wrote {
+                reconcileCurrentAfterManagement(switchAwayFromExcluded: isExcluded && switchAwayIfCurrent)
+            }
+            return .success(changedKeys.count)
         }
     }
 
-    func count(for scope: PoemScope) -> Int {
-        filteredPool(for: scope).count
+    @discardableResult
+    func setHidden(_ poems: [NormalizedPoem], isHidden: Bool) -> Result<Int, Error> {
+        let keys = Set(poems.map(\.key))
+        guard !keys.isEmpty else { return .success(0) }
+        let changedKeys = keys.filter { hiddenKeySet.contains($0) != isHidden }
+        guard !changedKeys.isEmpty else { return .success(0) }
+
+        switch savePreferences(mutating: { file in
+            var set = Set(file.hiddenPoemKeys)
+            if isHidden {
+                set.formUnion(changedKeys)
+            } else {
+                set.subtract(changedKeys)
+            }
+            file.hiddenPoemKeys = Array(set).sorted()
+        }) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let wrote):
+            if wrote {
+                if isHidden {
+                    pruneHiddenFromHistory()
+                    reconcileCurrentAfterManagement(switchAwayFromExcluded: true)
+                } else {
+                    reconcileCurrentAfterManagement(switchAwayFromExcluded: false)
+                }
+            }
+            return .success(changedKeys.count)
+        }
+    }
+
+    @discardableResult
+    private func pruneHiddenFromHistory() -> Bool {
+        let currentKey = currentPoem?.key
+        let filtered = sessionHistory.filter {
+            poemsByKey[$0.key] != nil && !hiddenKeySet.contains($0.key)
+        }
+        guard filtered.count != sessionHistory.count else { return false }
+        sessionHistory = filtered
+        if let currentKey, let index = filtered.firstIndex(where: { $0.key == currentKey }) {
+            sessionHistoryIndex = index
+            return false
+        }
+        sessionHistoryIndex = -1
+        return true
+    }
+
+    func reconcileCurrentAfterManagement(switchAwayFromExcluded: Bool) {
+        if let excerpt = currentExcerpt, !excerptSourceIsEligible(excerpt) {
+            dismissExcerpt(restorePoem: true)
+        }
+        let pool = filteredPool()
+        if let current = currentPoem {
+            let mustLeave = hiddenKeySet.contains(current.key)
+                || (switchAwayFromExcluded && excludedKeySet.contains(current.key))
+                || !pool.contains(where: { $0.key == current.key })
+            if mustLeave {
+                if readingState.pinnedPoemKey == current.key {
+                    clearPin(save: persistChanges)
+                }
+                if !pool.isEmpty {
+                    next(isManual: true)
+                } else {
+                    sessionHistory = []
+                    sessionHistoryIndex = -1
+                    onPoemChanged?(nil, warnings, true)
+                }
+            } else {
+                onPoemChanged?(current, warnings, false)
+            }
+        } else if !pool.isEmpty {
+            next(isManual: true)
+        }
+    }
+
+    // MARK: - Recycle bin
+
+    @discardableResult
+    func movePoemsToTrash(poemKeys: Set<String>) -> Result<[RecycleEntry], Error> {
+        guard !poemKeys.isEmpty,
+              poemKeys.allSatisfy({ $0.hasPrefix("private:") && poemsByKey[$0] != nil }) else {
+            let error = PoemManagementError.invalidSelection(localized("混选包含公版诗、已失效作品或非私人作品"))
+            onSaveError?(localized("移入回收站失败：%@", error.localizedDescription))
+            return .failure(error)
+        }
+        do {
+            let entries = try PoemManagementStore.moveToTrash(poemKeys: poemKeys, libraryDir: libraryDir, recycleDir: libraryDir)
+            reloadLibraries(advanceIfNeeded: false)
+            reconcileCurrentAfterManagement(switchAwayFromExcluded: true)
+            return .success(entries)
+        } catch {
+            onSaveError?(localized("移入回收站失败：%@", error.localizedDescription))
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func restoreTrashEntries(entryIDs: Set<String>) -> Result<[RecycleEntry], Error> {
+        do {
+            let entries = try PoemManagementStore.restore(entryIDs: entryIDs, libraryDir: libraryDir, recycleDir: libraryDir)
+            reloadLibraries(advanceIfNeeded: false)
+            onPoemChanged?(currentPoem, warnings, false)
+            return .success(entries)
+        } catch {
+            onSaveError?(localized("从回收站恢复失败：%@", error.localizedDescription))
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func permanentlyDeleteTrashEntries(entryIDs: Set<String>) -> Result<[RecycleEntry], Error> {
+        let targets = recycleEntries.filter { entryIDs.contains($0.entryID) }
+        guard targets.count == entryIDs.count else {
+            let error = PoemManagementError.notFound(localized("部分回收站记录已不存在"))
+            onSaveError?(localized("永久删除失败：%@", error.localizedDescription))
+            return .failure(error)
+        }
+        let previous = Dictionary(uniqueKeysWithValues: excerpts
+            .filter { excerpt in targets.contains(where: { $0.poemKey == excerpt.poemKey }) }
+            .map { ($0.id, $0.sourceDetached) })
+        switch detachExcerpts(for: targets, persist: true) {
+        case .failure(let error):
+            onSaveError?(localized("永久删除前解除诗摘来源关联失败：%@", error.localizedDescription))
+            return .failure(error)
+        case .success:
+            break
+        }
+        do {
+            let entries = try PoemManagementStore.permanentlyDelete(entryIDs: entryIDs, recycleDir: libraryDir)
+            purgeReferences(for: entries)
+            reloadLibraries(advanceIfNeeded: false)
+            return .success(entries)
+        } catch {
+            restoreExcerptDetachment(previous)
+            onSaveError?(localized("永久删除失败：%@", error.localizedDescription))
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func emptyRecycleBin() -> Result<[RecycleEntry], Error> {
+        let targets = recycleEntries
+        let previous = Dictionary(uniqueKeysWithValues: excerpts
+            .filter { excerpt in targets.contains(where: { $0.poemKey == excerpt.poemKey }) }
+            .map { ($0.id, $0.sourceDetached) })
+        switch detachExcerpts(for: targets, persist: true) {
+        case .failure(let error):
+            onSaveError?(localized("清空回收站前解除诗摘来源关联失败：%@", error.localizedDescription))
+            return .failure(error)
+        case .success:
+            break
+        }
+        do {
+            let entries = try PoemManagementStore.emptyTrash(recycleDir: libraryDir)
+            purgeReferences(for: entries)
+            reloadLibraries(advanceIfNeeded: false)
+            return .success(entries)
+        } catch {
+            restoreExcerptDetachment(previous)
+            onSaveError?(localized("清空回收站失败：%@", error.localizedDescription))
+            return .failure(error)
+        }
+    }
+
+    /// Permanent deletion removes now-dangling favorites, reading history and
+    /// management preferences.  Excerpt snapshots are deliberately untouched.
+    private func purgeReferences(for entries: [RecycleEntry]) {
+        guard !entries.isEmpty else { return }
+        // If the same stable key was re-imported after deletion, its current
+        // favorites/preferences belong to the new record and must be kept.
+        let keys = Set(entries.map(\.poemKey).filter { poemsByKey[$0] == nil })
+        var favChanged = false
+        if favoritesRecord.favorited.contains(where: keys.contains) {
+            favoritesRecord.favorited.removeAll { keys.contains($0) }
+            favChanged = true
+        }
+        if favoritesRecord.unfavorited.contains(where: keys.contains) {
+            favoritesRecord.unfavorited.removeAll { keys.contains($0) }
+            favChanged = true
+        }
+        if favChanged {
+            do {
+                try LibraryStore.saveFavoritesRecord(favoritesRecord)
+                rebuildFavoriteKeys()
+            } catch {
+                onSaveError?(localized("清理收藏引用失败：%@", error.localizedDescription))
+            }
+        }
+
+        let beforeRecent = readingState.recentPoemKeys.count
+        let beforeRead = readingState.readPoemKeys.count
+        readingState.recentPoemKeys.removeAll { keys.contains($0) }
+        readingState.readPoemKeys.removeAll { keys.contains($0) }
+        if let last = readingState.lastDisplayedKey, keys.contains(last) {
+            readingState.lastDisplayedKey = nil
+        }
+        if let pinned = readingState.pinnedPoemKey, keys.contains(pinned) {
+            readingState.pinnedPoemKey = nil
+            readingState.pinExpiresAt = nil
+            readingState.pinUntilManual = false
+        }
+        if beforeRecent != readingState.recentPoemKeys.count || beforeRead != readingState.readPoemKeys.count {
+            readKeySet = Set(readingState.readPoemKeys)
+            saveReadingStateIfAllowed()
+        }
+
+        guard !managementStateUnavailable else { return }
+        guard excludedKeySet.contains(where: keys.contains) || hiddenKeySet.contains(where: keys.contains) else {
+            return
+        }
+        _ = savePreferences(mutating: { file in
+            var excluded = Set(file.excludedPoemKeys)
+            var hidden = Set(file.hiddenPoemKeys)
+            excluded.subtract(keys)
+            hidden.subtract(keys)
+            file.excludedPoemKeys = Array(excluded).sorted()
+            file.hiddenPoemKeys = Array(hidden).sorted()
+        })
     }
 
     func recentPoems() -> [NormalizedPoem] {
-        readingState.recentPoemKeys.reversed().compactMap { poemsByKey[$0] }
+        guard !managementStateUnavailable else { return [] }
+        return readingState.recentPoemKeys.reversed().compactMap { poemsByKey[$0] }.filter { !isHidden($0) }
     }
 
     func unreadPoems() -> [NormalizedPoem] {
-        allPoems.filter { !readKeySet.contains($0.key) }
+        guard !managementStateUnavailable else { return [] }
+        return allPoems.filter { !readKeySet.contains($0.key) && !isHidden($0) }
     }
 
     func authorSummaryList() -> [(author: String, count: Int, readCount: Int)] {
-        let grouped = Dictionary(grouping: allPoems, by: \.author)
+        guard !managementStateUnavailable else { return [] }
+        let visible = allPoems.filter { !isHidden($0) }
+        let grouped = Dictionary(grouping: visible, by: \.author)
         return grouped.map { author, poems in
             let r = poems.filter { readKeySet.contains($0.key) }.count
             return (author: author, count: poems.count, readCount: r)
@@ -550,9 +1485,37 @@ final class RotationEngine {
         return items.last?.0
     }
 
-    func next(isManual: Bool = true, recordMemory: Bool = true, at now: Date = Date()) {
+    func next(
+        isManual: Bool = true,
+        recordMemory: Bool = true,
+        at now: Date = Date(),
+        allowRevisitExcerpt: Bool = false
+    ) {
+        guard !managementStateUnavailable else {
+            showManagementUnavailableState()
+            return
+        }
+        let wasShowingExcerpt = currentExcerpt != nil
+        if wasShowingExcerpt {
+            // The excerpt has had its normal interval (or the user moved on).
+            // Clear it without immediately chaining another excerpt.
+            dismissExcerpt(restorePoem: false)
+        }
         if isManual && isPinnedActive {
             clearPin(save: persistChanges)
+        }
+
+        if allowRevisitExcerpt && !isManual && !wasShowingExcerpt {
+            if settings.revisitExcerptsEnabled && settings.scope == .all && !isEffectivelyPaused {
+                let countBefore = revisitState.autoRotationCount
+                revisitState.autoRotationCount += 1
+                saveRevisitState()
+                if countBefore >= 20, let excerpt = pickRevisitExcerpt(at: now) {
+                    showRevisitExcerpt(excerpt, at: now)
+                    rescheduleTimer()
+                    return
+                }
+            }
         }
 
         if sessionHistoryIndex + 1 < sessionHistory.count {
@@ -598,6 +1561,14 @@ final class RotationEngine {
     }
 
     func previous() {
+        guard !managementStateUnavailable else {
+            showManagementUnavailableState()
+            return
+        }
+        if currentExcerpt != nil {
+            dismissExcerpt(restorePoem: true)
+            return
+        }
         guard canGoPrevious else { return }
         if isPinnedActive {
             clearPin(save: persistChanges)
@@ -613,6 +1584,13 @@ final class RotationEngine {
     }
 
     func showSpecificPoem(_ poem: NormalizedPoem) {
+        guard !managementStateUnavailable else {
+            showManagementUnavailableState()
+            return
+        }
+        if currentExcerpt != nil {
+            dismissExcerpt(restorePoem: false)
+        }
         if isPinnedActive && currentPoem?.key != poem.key {
             clearPin(save: persistChanges)
         }
@@ -796,15 +1774,44 @@ final class RotationEngine {
     }
 
     func updateSettings(_ mutator: (inout AppSettings) -> Void, advanceIfOutOfScope: Bool = false) {
-        let oldScope = settings.scope
-        let oldAuthor = settings.pinnedAuthor
-        let oldInterval = settings.intervalMinutes
-        let oldPaused = settings.paused
-        let oldPauseHover = settings.pauseOnHoverOrScroll
-        let oldSeasonalSelection = settings.seasonalSelection
+        let oldSettings = settings
+        let oldScope = oldSettings.scope
+        let oldAuthor = oldSettings.pinnedAuthor
+        let oldInterval = oldSettings.intervalMinutes
+        let oldPaused = oldSettings.paused
+        let oldPauseHover = oldSettings.pauseOnHoverOrScroll
+        let oldSeasonalSelection = oldSettings.seasonalSelection
+        let oldRevisitExcerptsEnabled = oldSettings.revisitExcerptsEnabled
 
         mutator(&settings)
         settings = settings.clamped()
+
+        // Persist before applying any visible side effect.  A failed write must
+        // not leave the UI claiming a setting that will silently revert on the
+        // next launch (the RC2 stale-switch bug).
+        if persistChanges {
+            do {
+                try LibraryStore.saveSettings(settings)
+            } catch {
+                settings = oldSettings
+                onSaveError?(localized("设置保存失败：%@", String(describing: error.localizedDescription)))
+                onPoemChanged?(currentPoem, warnings, false)
+                return
+            }
+        }
+
+        var didDismissExcerpt = false
+        if oldRevisitExcerptsEnabled && !settings.revisitExcerptsEnabled {
+            // No early return here: the switch itself still has to be saved.
+            // Dismiss immediately, keep the normal poem's pause state, then
+            // continue with the remaining settings bookkeeping.
+            dismissExcerpt(restorePoem: true)
+            didDismissExcerpt = true
+        } else if !oldRevisitExcerptsEnabled && settings.revisitExcerptsEnabled {
+            revisitState.enabledAt = Date()
+            revisitState.autoRotationCount = 0
+            saveRevisitState()
+        }
 
         if settings.seasonalSelection != oldSeasonalSelection {
             if settings.seasonalSelection {
@@ -825,15 +1832,7 @@ final class RotationEngine {
             scrollResumeWork?.cancel()
         }
 
-        if persistChanges {
-            do {
-                try LibraryStore.saveSettings(settings)
-            } catch {
-                onSaveError?(localized("设置保存失败：%@", String(describing: error.localizedDescription)))
-            }
-        }
-
-        if settings.intervalMinutes != oldInterval || settings.paused != oldPaused {
+        if settings.intervalMinutes != oldInterval || settings.paused != oldPaused || didDismissExcerpt {
             rescheduleTimer()
         }
 
@@ -841,13 +1840,15 @@ final class RotationEngine {
         if advanceIfOutOfScope || scopeChanged {
             let pool = filteredPool()
             if let cur = currentPoem, pool.contains(where: { $0.key == cur.key }), !scopeChanged {
-                onPoemChanged?(cur, warnings, false)
+                if !didDismissExcerpt {
+                    onPoemChanged?(cur, warnings, false)
+                }
             } else {
                 sessionHistory.removeAll()
                 sessionHistoryIndex = -1
                 next(isManual: true)
             }
-        } else {
+        } else if !didDismissExcerpt {
             onPoemChanged?(currentPoem, warnings, false)
         }
     }
@@ -855,52 +1856,180 @@ final class RotationEngine {
     func rescheduleTimer() {
         rotationTimer?.invalidate()
         rotationTimer = nil
+        guard !managementStateUnavailable else { return }
         guard !isEffectivelyPaused else { return }
         let interval = max(30.0, settings.intervalMinutes * 60.0)
         rotationTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            self?.next(isManual: false)
+            self?.next(isManual: false, allowRevisitExcerpt: true)
         }
         rotationTimer?.tolerance = min(5.0, interval * 0.05)
     }
 
-    // MARK: - Directory Watcher
+    // MARK: - Library File Watcher
+
+    private var publicLibraryURL: URL {
+        libraryDir.appendingPathComponent("public-poems.json")
+    }
+
+    private var privateLibraryURL: URL {
+        libraryDir.appendingPathComponent("my-poems.json")
+    }
 
     private func startWatchingLibraryDirectory() {
-        dirFD = open(libraryDir.path, O_EVTONLY)
-        guard dirFD >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: dirFD,
-            eventMask: [.write, .rename, .delete, .extend],
+        stopWatchingLibrary()
+        isWatchingLibrary = true
+        rebindDirectoryWatcher()
+        rebindFileWatchers()
+        lastPublicWatchState = watchedState(of: publicLibraryURL)
+        lastPrivateWatchState = watchedState(of: privateLibraryURL)
+        if !FileManager.default.fileExists(atPath: libraryDir.path) {
+            scheduleFileCheck(delay: 2.0)
+        }
+    }
+
+    private func rebindDirectoryWatcher() {
+        if let existing = dirWatcher, !existing.isStillValid {
+            existing.cancel()
+            dirWatcher = nil
+        }
+        guard dirWatcher == nil, FileManager.default.fileExists(atPath: libraryDir.path) else { return }
+        dirWatcher = FileSystemWatcher(
+            path: libraryDir.path,
+            eventMask: [.write, .rename, .delete],
             queue: .main
-        )
-        source.setEventHandler { [weak self] in
+        ) { [weak self] in
             self?.scheduleFileCheck()
         }
-        source.setCancelHandler { [weak self] in
-            if let fd = self?.dirFD, fd >= 0 {
-                close(fd)
-                self?.dirFD = -1
-            }
-        }
-        source.resume()
-        dirSource = source
     }
 
-    private func scheduleFileCheck() {
-        debounceWorkItem?.cancel()
+    private func stopWatchingLibrary() {
+        isWatchingLibrary = false
+        watchDebounceWorkItem?.cancel()
+        watchDebounceWorkItem = nil
+        dirWatcher?.cancel()
+        dirWatcher = nil
+        publicWatcher?.cancel()
+        publicWatcher = nil
+        privateWatcher?.cancel()
+        privateWatcher = nil
+    }
+
+    private func rebindFileWatchers() {
+        guard isWatchingLibrary else { return }
+        rebindFileWatcher(&publicWatcher, path: publicLibraryURL.path)
+        rebindFileWatcher(&privateWatcher, path: privateLibraryURL.path)
+    }
+
+    private func rebindFileWatcher(_ watcher: inout FileSystemWatcher?, path: String) {
+        if let existing = watcher, !existing.isStillValid {
+            existing.cancel()
+            watcher = nil
+        }
+        guard watcher == nil, FileManager.default.fileExists(atPath: path) else { return }
+        watcher = FileSystemWatcher(
+            path: path,
+            eventMask: [.write, .extend, .delete, .rename, .attrib],
+            queue: .main
+        ) { [weak self] in
+            self?.scheduleFileCheck()
+        }
+    }
+
+    private func scheduleFileCheck(delay: TimeInterval = 0.35) {
+        guard isWatchingLibrary else { return }
+        watchDebounceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            let pubMod = self.fileModDate(self.libraryDir.appendingPathComponent("public-poems.json"))
-            let privMod = self.fileModDate(self.libraryDir.appendingPathComponent("my-poems.json"))
-            if pubMod != self.lastPubMod || privMod != self.lastPrivMod {
-                self.reloadLibraries(advanceIfNeeded: false)
+            guard let self, self.isWatchingLibrary else { return }
+
+            // If the library directory itself disappears (for example during
+            // a manual move), keep a low-frequency recovery check until it is
+            // back.  This is not a general background poll.
+            guard FileManager.default.fileExists(atPath: self.libraryDir.path) else {
+                self.dirWatcher?.cancel()
+                self.dirWatcher = nil
+                self.scheduleFileCheck(delay: 2.0)
+                return
             }
+
+            // Atomic replacements unlink the old inode.  Check and rebind
+            // before comparing content so the next save is still watched.
+            self.rebindDirectoryWatcher()
+            self.rebindFileWatchers()
+            let pubState = self.watchedState(of: self.publicLibraryURL)
+            let privState = self.watchedState(of: self.privateLibraryURL)
+            guard pubState != self.lastPublicWatchState || privState != self.lastPrivateWatchState else {
+                return
+            }
+            self.lastPublicWatchState = pubState
+            self.lastPrivateWatchState = privState
+            self.reloadLibraries(advanceIfNeeded: false, resolveDirectory: false)
         }
-        debounceWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+        watchDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func fileModDate(_ url: URL) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+    private func watchedState(of url: URL) -> WatchedFileState {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
+        guard let data = try? Data(contentsOf: url) else { return .unreadable }
+        // Compare content, not modification time.  Same-length edits and
+        // editors that preserve mtime must still trigger a reload.
+        return .digest(PublicLibraryManager.sha256Hex(data))
+    }
+}
+
+private enum WatchedFileState: Equatable {
+    case missing
+    case unreadable
+    case digest(String)
+}
+
+private final class FileSystemWatcher {
+    private var fd: CInt = -1
+    private var source: DispatchSourceFileSystemObject?
+    private let path: String
+
+    init?(
+        path: String,
+        eventMask: DispatchSource.FileSystemEvent,
+        queue: DispatchQueue,
+        handler: @escaping () -> Void
+    ) {
+        let descriptor = path.withCString { open($0, O_EVTONLY) }
+        guard descriptor >= 0 else { return nil }
+        self.path = path
+        self.fd = descriptor
+
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor,
+            eventMask: eventMask,
+            queue: queue
+        )
+        src.setEventHandler(handler: handler)
+        src.setCancelHandler {
+            // Each watcher owns exactly one descriptor.  The cancel handler
+            // closes that descriptor once, even if the object is deallocated.
+            close(descriptor)
+        }
+        source = src
+        src.resume()
+    }
+
+    var isStillValid: Bool {
+        guard fd >= 0 else { return false }
+        var fileStat = stat()
+        guard fstat(fd, &fileStat) == 0 else { return false }
+        var pathStat = stat()
+        guard path.withCString({ stat($0, &pathStat) }) == 0 else { return false }
+        return fileStat.st_ino == pathStat.st_ino && fileStat.st_dev == pathStat.st_dev
+    }
+
+    func cancel() {
+        source?.cancel()
+        source = nil
+        fd = -1
+    }
+
+    deinit {
+        cancel()
     }
 }

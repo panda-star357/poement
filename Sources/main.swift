@@ -22,6 +22,13 @@ private func assertCheck(_ cond: @autoclosure () -> Bool, _ message: String) -> 
     return true
 }
 
+private func commandLineValue(for flag: String) -> String? {
+    guard let index = CommandLine.arguments.firstIndex(of: flag),
+          index + 1 < CommandLine.arguments.count else { return nil }
+    let value = CommandLine.arguments[index + 1]
+    return value.hasPrefix("--") ? nil : value
+}
+
 // MARK: - Self Test (Phases 1 - 4 + v1.2.1 Regression)
 
 private func runSelfTest() -> Int32 {
@@ -613,7 +620,11 @@ private func runSelfTest() -> Int32 {
         parallelLines: nil,
         tags: ["宋词"],
         defaultFavorite: false,
-        source: nil
+        source: nil,
+        translationCredit: nil,
+        translationSource: nil,
+        sourceCollection: nil,
+        sourceNumber: nil
     )
     let titledParts = titledCi.displayTitleParts(readingMode: "zh-first")
     guard assertCheck(titledParts.mainTitle == "水调歌头" && titledParts.subtitle == "丙辰中秋", "Distinct Ci subtitle was lost: \(titledParts)") else { return 1 }
@@ -1178,7 +1189,7 @@ private func runSmokeTest() -> Int32 {
     return (desktopRssMB > 0 && desktopRssMB < 160 && peakRssMB < 240) ? 0 : 1
 }
 
-private func captureViewRetina(_ view: NSView, scale: CGFloat = 2.0) -> NSImage? {
+func captureViewRetina(_ view: NSView, scale: CGFloat = 2.0) -> NSImage? {
     view.layoutSubtreeIfNeeded()
     let bounds = view.bounds
     guard bounds.width > 10, bounds.height > 10 else { return nil }
@@ -1203,7 +1214,7 @@ private func captureViewRetina(_ view: NSView, scale: CGFloat = 2.0) -> NSImage?
     return img
 }
 
-private func makeRetinaCanvas(size: NSSize, scale: CGFloat = 2.0, draw: () -> Void) -> NSBitmapImageRep? {
+func makeRetinaCanvas(size: NSSize, scale: CGFloat = 2.0, draw: () -> Void) -> NSBitmapImageRep? {
     let pxW = max(1, Int(ceil(size.width * scale)))
     let pxH = max(1, Int(ceil(size.height * scale)))
     guard let rep = NSBitmapImageRep(
@@ -1228,14 +1239,14 @@ private func makeRetinaCanvas(size: NSSize, scale: CGFloat = 2.0, draw: () -> Vo
     return rep
 }
 
-private func savePNG(_ rep: NSBitmapImageRep, to url: URL) throws {
+func savePNG(_ rep: NSBitmapImageRep, to url: URL) throws {
     guard let data = rep.representation(using: .png, properties: [:]) else {
         throw NSError(domain: "PoementScreenshot", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to encode PNG"])
     }
     try data.write(to: url, options: .atomic)
 }
 
-private func renderFramedWindow(
+func renderFramedWindow(
     content: NSImage,
     title: String,
     padding: CGFloat = 36,
@@ -1535,6 +1546,382 @@ private func runCaptureScreenshots(outputDir: String) -> Int32 {
     return 0
 }
 
+private func renderExcerptCard(card: NSImage, caption: String, outputSize: NSSize) -> NSBitmapImageRep? {
+    makeRetinaCanvas(size: outputSize) {
+        let rect = NSRect(origin: .zero, size: outputSize)
+        NSGradient(
+            starting: NSColor(srgbRed: 222/255.0, green: 221/255.0, blue: 213/255.0, alpha: 1.0),
+            ending: NSColor(srgbRed: 238/255.0, green: 236/255.0, blue: 228/255.0, alpha: 1.0)
+        )?.draw(in: rect, angle: 90)
+        let wash = NSGradient(colors: [
+            NSColor(srgbRed: 205/255.0, green: 219/255.0, blue: 214/255.0, alpha: 0.42),
+            NSColor(srgbRed: 205/255.0, green: 219/255.0, blue: 214/255.0, alpha: 0.0)
+        ])
+        wash?.draw(fromCenter: NSPoint(x: outputSize.width * 0.25, y: outputSize.height * 0.7), radius: 0, toCenter: NSPoint(x: outputSize.width * 0.25, y: outputSize.height * 0.7), radius: 360, options: [])
+        let maxH = outputSize.height - 110
+        let scale = card.size.height > maxH ? maxH / card.size.height : 1.0
+        let drawSize = NSSize(width: floor(card.size.width * scale), height: floor(card.size.height * scale))
+        let drawRect = NSRect(
+            x: (outputSize.width - drawSize.width) * 0.5,
+            y: 60 + (maxH - drawSize.height) * 0.5,
+            width: drawSize.width,
+            height: drawSize.height
+        )
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.20)
+        shadow.shadowBlurRadius = 24
+        shadow.shadowOffset = NSSize(width: 0, height: -8)
+        shadow.set()
+        card.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
+            .foregroundColor: NSColor(srgbRed: 86/255.0, green: 84/255.0, blue: 78/255.0, alpha: 1.0)
+        ]
+        let text = NSAttributedString(string: caption, attributes: attrs)
+        let size = text.size()
+        text.draw(at: NSPoint(x: (outputSize.width - size.width) * 0.5, y: 22))
+    }
+}
+
+private func renderVerticalComposedCard(
+    verticalImage: NSImage,
+    cardSize: NSSize,
+    caption: String
+) -> NSBitmapImageRep? {
+    let outputSize = NSSize(width: max(620, cardSize.width + 180), height: max(460, cardSize.height + 160))
+    return makeRetinaCanvas(size: outputSize) {
+        let rect = NSRect(origin: .zero, size: outputSize)
+        NSGradient(
+            starting: NSColor(srgbRed: 224/255.0, green: 222/255.0, blue: 214/255.0, alpha: 1.0),
+            ending: NSColor(srgbRed: 239/255.0, green: 237/255.0, blue: 230/255.0, alpha: 1.0)
+        )?.draw(in: rect, angle: 90)
+
+        let cardRect = NSRect(
+            x: (outputSize.width - cardSize.width) * 0.5,
+            y: 54 + (outputSize.height - 110 - cardSize.height) * 0.5,
+            width: cardSize.width,
+            height: cardSize.height
+        )
+        let path = NSBezierPath(roundedRect: cardRect, xRadius: 16, yRadius: 16)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.18)
+        shadow.shadowBlurRadius = 22
+        shadow.shadowOffset = NSSize(width: 0, height: -8)
+        shadow.set()
+        NSColor(srgbRed: 220/255.0, green: 232/255.0, blue: 227/255.0, alpha: 1.0).setFill()
+        path.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor(srgbRed: 191/255.0, green: 211/255.0, blue: 203/255.0, alpha: 0.85).setStroke()
+        path.lineWidth = 0.75
+        path.stroke()
+
+        let eyebrowAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+            .foregroundColor: NSColor(srgbRed: 52/255.0, green: 75/255.0, blue: 69/255.0, alpha: 0.86),
+            .kern: 3.2
+        ]
+        NSAttributedString(string: localized("片刻 · 诗"), attributes: eyebrowAttrs)
+            .draw(at: NSPoint(x: cardRect.minX + 24, y: cardRect.maxY - 24 - 14))
+
+        let verticalRect = NSRect(
+            x: cardRect.minX + 24,
+            y: cardRect.minY + 24,
+            width: verticalImage.size.width,
+            height: verticalImage.size.height
+        )
+        verticalImage.draw(in: verticalRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+
+        let captionAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
+            .foregroundColor: NSColor(srgbRed: 86/255.0, green: 84/255.0, blue: 78/255.0, alpha: 1.0)
+        ]
+        let cap = NSAttributedString(string: caption, attributes: captionAttrs)
+        let capSize = cap.size()
+        cap.draw(at: NSPoint(x: (outputSize.width - capSize.width) * 0.5, y: 22))
+    }
+}
+
+private func runCaptureVerticalMetrics(outputDir: String) -> Int32 {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    app.appearance = NSAppearance(named: .aqua)
+
+    let outURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+    do {
+        try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+    } catch {
+        print("CAPTURE-VERTICAL FAIL: \(error)")
+        return 1
+    }
+
+    if let raw = ProcessInfo.processInfo.environment["POEMENT_VERTICAL_SHIFT"],
+       let value = Double(raw) {
+        VerticalPoemLayout.contentDownshiftOverride = CGFloat(value)
+    }
+
+    var settings = LibraryStore.loadSettings(seedOnly: true)
+    settings.visualTheme = .celadon
+    settings.classicalLayoutMode = .vertical
+    settings.fontStyle = .kaiti
+    settings.fontSize = 20
+    settings.titleFontSize = 22
+    settings.minimalMode = false
+    settings.showHoverControls = false
+    settings.followSystemAppearance = false
+    settings.enableFadeTransition = false
+    settings.pauseOnHoverOrScroll = false
+    settings.autoWidth = true
+    settings.longPoemMode = .scroll
+
+    let engine = RotationEngine(settings: settings, persistChanges: false)
+    engine.reloadLibraries(advanceIfNeeded: false)
+    guard engine.warnings.isEmpty else {
+        print("CAPTURE-VERTICAL FAIL: warnings=\(engine.warnings)")
+        return 1
+    }
+
+    let specs: [(id: String, label: String)] = [
+        ("cp-06e0e9a525c87a138457", "相思-五言绝句"),
+        ("cp-abc75653eb7388b2dbdc", "枫桥夜泊-七言绝句"),
+        ("cp-05f908fd1de3a2d7c9f0", "春望-五言律诗")
+    ]
+
+    var window: DesktopPoemWindow?
+    for spec in specs {
+        guard let poem = engine.publicPoems.first(where: { $0.id == spec.id }) else {
+            print("CAPTURE-VERTICAL FAIL: missing poem \(spec.id)")
+            return 1
+        }
+        let card = DesktopPoemWindow()
+        card.render(
+            poem: poem,
+            isFavorite: false,
+            canGoPrevious: true,
+            warnings: [],
+            settings: settings,
+            isNewPoem: true
+        )
+        card.orderFrontRegardless()
+        card.displayIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        guard card.isVerticalLayoutActive,
+              let verticalView = card.testingVerticalView,
+              let frame = card.testingVerticalViewFrame,
+              let cardImage = captureViewRetina(card.contentView!),
+              let cardRep = cardImage.representations.first as? NSBitmapImageRep,
+              let textImage = captureViewRetina(verticalView),
+              let textRep = textImage.representations.first as? NSBitmapImageRep,
+              let data = textRep.bitmapData else {
+            print("CAPTURE-VERTICAL FAIL: render/capture failed for \(spec.label)")
+            return 1
+        }
+        // The layer-backed card container can be captured rotated by
+        // cacheDisplay when many flipped/non-flipped subviews are composited.
+        // Use the actual VerticalPoemView render (upright) on the same celadon
+        // card geometry for a faithful, deterministic comparison image.
+        if let composed = renderVerticalComposedCard(
+            verticalImage: textImage,
+            cardSize: cardImage.size,
+            caption: "\(spec.label) · 青瓷 · 楷体 · 正文 20 · 标题 22"
+        ) {
+            try? savePNG(composed, to: outURL.appendingPathComponent("\(spec.label).png"))
+        }
+        try? savePNG(cardRep, to: outURL.appendingPathComponent("window-\(spec.label).png"))
+
+        let scale = CGFloat(textRep.pixelsWide) / max(1, verticalView.bounds.width)
+        let xStart = min(textRep.pixelsWide - 1, max(0, Int(40 * scale)))
+        var firstRow = -1
+        var lastRow = -1
+        for y in 0..<textRep.pixelsHigh {
+            var found = false
+            for x in xStart..<textRep.pixelsWide {
+                let idx = y * textRep.bytesPerRow + x * 4
+                if data[idx + 3] > 20 {
+                    found = true
+                    break
+                }
+            }
+            if found { firstRow = y; break }
+        }
+        for y in stride(from: textRep.pixelsHigh - 1, through: 0, by: -1) {
+            var found = false
+            for x in xStart..<textRep.pixelsWide {
+                let idx = y * textRep.bytesPerRow + x * 4
+                if data[idx + 3] > 20 {
+                    found = true
+                    break
+                }
+            }
+            if found { lastRow = y; break }
+        }
+        guard firstRow >= 0, lastRow >= 0 else {
+            print("CAPTURE-VERTICAL FAIL: no ink for \(spec.label)")
+            return 1
+        }
+        let inkTop = CGFloat(firstRow) / scale
+        let inkBottom = CGFloat(lastRow) / scale
+        let cardHeight = card.contentView?.bounds.height ?? cardImage.size.height
+        let topMargin = (cardHeight - frame.maxY) + inkTop
+        let bottomMargin = frame.minY + (verticalView.bounds.height - inkBottom)
+        let ratio = bottomMargin > 0 ? topMargin / bottomMargin : 0
+        print(String(
+            format: "VERTICAL %@ card=%.1fx%.1f view=%.1fx%.1f top=%.1f bottom=%.1f ratio=%.2f",
+            spec.label,
+            cardImage.size.width,
+            cardImage.size.height,
+            verticalView.bounds.width,
+            verticalView.bounds.height,
+            topMargin,
+            bottomMargin,
+            ratio
+        ))
+        card.close()
+        window = card
+    }
+    _ = window
+
+    print("CAPTURE-VERTICAL PASS -> \(outURL.path)")
+    return 0
+}
+
+private func runCaptureExcerptScreenshots(outputDir: String) -> Int32 {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    app.appearance = NSAppearance(named: .aqua)
+
+    let fm = FileManager.default
+    let outURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+    let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("poement-excerpt-shots-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+    defer {
+        try? fm.removeItem(at: tmp)
+        LibraryStore.libraryDirectoryOverride = nil
+    }
+    do {
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let src = URL(fileURLWithPath: "data/public-poems.json")
+        try fm.copyItem(at: src, to: tmp.appendingPathComponent("public-poems.json"))
+        try "[]\n".data(using: .utf8)!.write(to: tmp.appendingPathComponent("my-poems.json"), options: .atomic)
+        try fm.createDirectory(at: outURL, withIntermediateDirectories: true)
+    } catch {
+        print("CAPTURE-EXCERPT FAIL: \(error)")
+        return 1
+    }
+    LibraryStore.libraryDirectoryOverride = tmp
+    LibraryStore.appSupportDirectoryOverride = nil
+    LibraryStore.legacyLibraryOverride = nil
+
+    var settings = LibraryStore.loadSettings(seedOnly: true)
+    settings.seasonalSelection = false
+    settings.followSystemAppearance = false
+    settings.enableFadeTransition = false
+    settings.pauseOnHoverOrScroll = false
+    settings.longPoemMode = .scroll
+    let engine = RotationEngine(settings: settings, libraryDir: tmp, persistChanges: false)
+    engine.reloadLibraries(advanceIfNeeded: false)
+    guard engine.warnings.isEmpty else {
+        print("CAPTURE-EXCERPT FAIL: warnings=\(engine.warnings)")
+        return 1
+    }
+    let base = Date(timeIntervalSince1970: 1_797_000_000)
+    let picks: [(id: String, text: String)] = [
+        ("cp-qsc-88ee2683fc8b53eb", "与一口、管教𡱰磨。"),
+        ("dickinson-hope", "“Hope” is the thing with feathers —"),
+        ("foreign300-teasdale-59", "贞洁的白色晚星，"),
+        ("cp-a1001b0479cf86dc7342", "妆罢低声问夫壻，"),
+        ("li-bai-jing-ye-si", "床前明月光")
+    ]
+    var made: [PoemExcerpt] = []
+    for item in picks {
+        guard let poem = engine.publicPoems.first(where: { $0.id == item.id }) else { continue }
+        if case .success(let excerpt) = engine.addExcerpt(
+            poem: poem,
+            selectedText: item.text,
+            textType: .unknown,
+            settings: settings,
+            now: base
+        ) {
+            made.append(excerpt)
+        }
+    }
+    guard let featured = made.first else {
+        print("CAPTURE-EXCERPT FAIL: no excerpts created")
+        return 1
+    }
+
+    // 1. Library browser with the private excerpts section selected.
+    let browser = LibraryBrowserWindowController(engine: engine)
+    browser.present()
+    browser.selectSectionForTesting(.excerpts)
+    if let bw = browser.window {
+        bw.setContentSize(NSSize(width: 960, height: 620))
+        if let rootView = bw.contentView {
+            func flattenSourceLists(in view: NSView) {
+                if let tv = view as? NSTableView, tv.style == .sourceList {
+                    tv.style = .inset
+                    tv.backgroundColor = NSColor(srgbRed: 245/255.0, green: 245/255.0, blue: 243/255.0, alpha: 1.0)
+                    tv.enclosingScrollView?.drawsBackground = true
+                    tv.enclosingScrollView?.backgroundColor = NSColor(srgbRed: 245/255.0, green: 245/255.0, blue: 243/255.0, alpha: 1.0)
+                }
+                for sub in view.subviews { flattenSourceLists(in: sub) }
+            }
+            flattenSourceLists(in: rootView)
+        }
+        bw.orderFrontRegardless()
+        bw.displayIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        if let img = captureViewRetina(bw.contentView!),
+           let framed = renderFramedWindow(
+               content: img,
+               title: "私人诗摘 · Poement",
+               bgTop: NSColor(srgbRed: 235/255.0, green: 237/255.0, blue: 234/255.0, alpha: 1.0),
+               bgBottom: NSColor(srgbRed: 221/255.0, green: 225/255.0, blue: 221/255.0, alpha: 1.0)
+           ) {
+            try? savePNG(framed, to: outURL.appendingPathComponent("private-excerpts.png"))
+        }
+        bw.close()
+    }
+
+    // 2. Desktop card showing an old excerpt as "偶遇旧摘".
+    var cardSettings = settings
+    cardSettings.visualTheme = .celadon
+    cardSettings.fontStyle = .kaiti
+    cardSettings.fontSize = 20
+    cardSettings.titleFontSize = 22
+    cardSettings.width = 360
+    cardSettings.autoWidth = false
+    cardSettings.minimalMode = false
+    let card = DesktopPoemWindow()
+    let displayPoem = ExcerptDisplayBuilder.poem(for: featured)
+    card.render(
+        poem: displayPoem,
+        isFavorite: false,
+        canGoPrevious: true,
+        warnings: [],
+        settings: cardSettings,
+        isNewPoem: true,
+        pinNote: localized("偶遇旧摘")
+    )
+    card.orderFrontRegardless()
+    card.displayIfNeeded()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+    if let cardImage = captureViewRetina(card.contentView!) {
+        let canvasSize = NSSize(width: max(620, cardImage.size.width + 140), height: max(420, cardImage.size.height + 140))
+        if let composed = renderExcerptCard(card: cardImage, caption: "偶遇旧摘 · 青瓷 · 楷体 · 正文 20 · 标题 22", outputSize: canvasSize) {
+            try? savePNG(composed, to: outURL.appendingPathComponent("desktop-excerpt.png"))
+        }
+    }
+    card.close()
+
+    // Keep the excerpt store in the temp directory; never write into data/.
+    print("CAPTURE-EXCERPT PASS")
+    print("private-excerpts.png / desktop-excerpt.png -> \(outURL.path)")
+    return 0
+}
+
 private func runUpdateCheck() -> Int32 {
     let current = UpdateChecker.currentVersion()
     print("Current: \(current)")
@@ -1582,6 +1969,64 @@ if let flagIdx = CommandLine.arguments.firstIndex(of: "--library-dir"),
     LibraryStore.libraryDirectoryOverride = URL(fileURLWithPath: CommandLine.arguments[flagIdx + 1], isDirectory: true)
 }
 
+if let path = commandLineValue(for: "--app-support-dir") {
+    LibraryStore.appSupportDirectoryOverride = URL(fileURLWithPath: path, isDirectory: true)
+}
+if let path = commandLineValue(for: "--legacy-library-dir") {
+    LibraryStore.legacyLibraryOverride = URL(fileURLWithPath: path, isDirectory: true)
+}
+
+if let scenario = commandLineValue(for: "--library-upgrade-test") {
+    guard let root = commandLineValue(for: "--test-root") else {
+        print("--library-upgrade-test requires --test-root <directory>")
+        exit(1)
+    }
+    exit(runLibraryUpgradeTest(
+        scenario: scenario,
+        testRootPath: root,
+        oldPublicPath: commandLineValue(for: "--old-public"),
+        customLibraryPath: commandLineValue(for: "--custom-library-dir")
+    ))
+}
+if CommandLine.arguments.contains("--library-watch-test") {
+    exit(runLibraryWatchTest())
+}
+if CommandLine.arguments.contains("--startup-test") {
+    exit(runStartupTest())
+}
+if CommandLine.arguments.contains("--excerpt-test") {
+    exit(runExcerptTest())
+}
+if CommandLine.arguments.contains("--rc2-settings-test") {
+    exit(runRC2SettingsTest())
+}
+if CommandLine.arguments.contains("--management-test") {
+    exit(runManagementTest())
+}
+if let outputDir = commandLineValue(for: "--ui-acceptance-test") {
+    exit(runUIAcceptanceTest(outputDir: outputDir))
+}
+if CommandLine.arguments.contains("--desktop-menu-test") {
+    exit(runDesktopMenuTest())
+}
+if CommandLine.arguments.contains("--legacy-recycle-probe") {
+    guard let phase = commandLineValue(for: "--legacy-recycle-probe"),
+          let root = commandLineValue(for: "--test-root") else {
+        print("--legacy-recycle-probe requires write|read and --test-root")
+        exit(2)
+    }
+    exit(runLegacyRecycleProbe(phase: phase, rootPath: root))
+}
+if CommandLine.arguments.contains("--settings-write-test") {
+    exit(runSettingsWriteProbe())
+}
+if CommandLine.arguments.contains("--settings-read-test") {
+    exit(runSettingsReadProbe())
+}
+if let outputDir = commandLineValue(for: "--lookup-test") {
+    exit(runLookupTest(outputDir: outputDir))
+}
+
 if CommandLine.arguments.contains("--self-test") {
     exit(runSelfTest())
 } else if CommandLine.arguments.contains("--benchmark") {
@@ -1591,6 +2036,15 @@ if CommandLine.arguments.contains("--self-test") {
 } else if let capIdx = CommandLine.arguments.firstIndex(of: "--capture-screenshots"),
           capIdx + 1 < CommandLine.arguments.count {
     exit(runCaptureScreenshots(outputDir: CommandLine.arguments[capIdx + 1]))
+} else if let capIdx = CommandLine.arguments.firstIndex(of: "--capture-vertical-metrics"),
+          capIdx + 1 < CommandLine.arguments.count {
+    exit(runCaptureVerticalMetrics(outputDir: CommandLine.arguments[capIdx + 1]))
+} else if let capIdx = CommandLine.arguments.firstIndex(of: "--capture-excerpt-screenshots"),
+          capIdx + 1 < CommandLine.arguments.count {
+    exit(runCaptureExcerptScreenshots(outputDir: CommandLine.arguments[capIdx + 1]))
+} else if let capIdx = CommandLine.arguments.firstIndex(of: "--capture-management-screenshots"),
+          capIdx + 1 < CommandLine.arguments.count {
+    exit(runCaptureManagementScreenshots(outputDir: CommandLine.arguments[capIdx + 1]))
 } else if CommandLine.arguments.contains("--check-update") {
     exit(runUpdateCheck())
 } else {

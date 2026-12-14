@@ -4,6 +4,11 @@ import Foundation
 
 /// Pure Foundation + CoreText vertical classical poetry layout, decoupled from NSView so headless CI tests can verify geometry without a WindowServer session.
 struct VerticalPoemLayout {
+    /// Test-only override used by the visual comparison capture.  Production
+    /// uses 0.4 × body size, capped at 8 pt, so every glyph remains inside the
+    /// view for long titles and small cards.
+    static var contentDownshiftOverride: CGFloat?
+
     struct ColumnDescriptor {
         let attributed: NSAttributedString
         let strokeAttributed: NSAttributedString?
@@ -117,6 +122,13 @@ struct VerticalPoemLayout {
         let sealBlockH: CGFloat = isFavorite ? 38.0 : 24.0
         let totalHeight = max(maxBodyH, titleH, metaH + sealBlockH + 8) + 16
         let topY = totalHeight - 8
+        let requestedDownshift = contentDownshiftOverride ?? (bodySize * 0.40)
+        // The existing 8 pt bottom margin is the safe frame margin for the
+        // tallest column.  Test overrides may go further for visual comparison,
+        // but production never pushes a column frame outside the view.
+        let allowedDownshift: CGFloat = contentDownshiftOverride == nil ? 8.0 : 12.0
+        let contentDownshift = min(allowedDownshift, max(0.0, requestedDownshift))
+        let contentTopY = topY - contentDownshift
 
         // Horizontal positions from left to right:
         // [meta/seal col (leftmost)] --gap-- [line N-1 ... line 0 (right)] --gap-- [title col (rightmost, unless minimal)]
@@ -145,7 +157,7 @@ struct VerticalPoemLayout {
             built.append(ColumnDescriptor(
                 attributed: col.fill,
                 strokeAttributed: col.stroke,
-                rect: CGRect(x: xCursor, y: topY - col.h, width: bodyColWidth, height: col.h)
+                rect: CGRect(x: xCursor, y: contentTopY - col.h, width: bodyColWidth, height: col.h)
             ))
             xCursor += bodyColWidth
             if idx > 0 {
@@ -158,7 +170,7 @@ struct VerticalPoemLayout {
             built.append(ColumnDescriptor(
                 attributed: titleAttr,
                 strokeAttributed: titleStroke,
-                rect: CGRect(x: xCursor, y: topY - titleH, width: titleColWidth, height: titleH)
+                rect: CGRect(x: xCursor, y: contentTopY - titleH, width: titleColWidth, height: titleH)
             ))
             xCursor += titleColWidth
         }

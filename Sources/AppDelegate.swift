@@ -4,6 +4,13 @@ import Foundation
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let engine: RotationEngine
+    var testingEngine: RotationEngine { engine }
+    func testingStatusMenu() -> NSMenu {
+        rebuildMenu()
+        return menu
+    }
+    var testingMenuObject: NSMenu { menu }
+    var testingStatusItemButtonFrame: NSRect? { statusItem?.button?.window?.frame }
     private let window = DesktopPoemWindow()
     private var addPanel: AddPoemPanel?
     private var importPanel: ImportPreviewWindow?
@@ -13,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let menu = NSMenu()
     private var isUnlocked = false
     private var lastPreRestoreSnapshotURL: URL?
+    var testingSuppressLanguageRestartPrompt = false
+    var testingLanguageRestartPromptObserver: ((NSAlert) -> Void)?
     private var updateProgressPanel: UpdateProgressPanel?
 
     private var launchAgentLabel: String {
@@ -75,9 +84,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.onUserScrolled = { [weak self] in
             self?.engine.notifyScrollActivity()
         }
+        window.contextMenuProvider = { [weak self] poem in
+            self?.buildDesktopContextMenu(for: poem)
+        }
 
         engine.onPoemChanged = { [weak self] poem, warnings, isNewPoem in
             guard let self else { return }
+            guard self.engine.currentExcerpt == nil else { return }
             self.window.render(
                 poem: poem,
                 isFavorite: self.engine.isFavorite(poem),
@@ -90,11 +103,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.window.orderFrontRegardless()
         }
 
+        engine.onRevisitExcerptDisplay = { [weak self] excerpt in
+            guard let self, let excerpt else { return }
+            let poem = ExcerptDisplayBuilder.poem(for: excerpt)
+            self.window.render(
+                poem: poem,
+                isFavorite: false,
+                canGoPrevious: true,
+                warnings: [],
+                settings: self.engine.settings,
+                isNewPoem: true,
+                pinNote: localized("偶遇旧摘")
+            )
+            self.window.orderFrontRegardless()
+        }
+
         engine.onSaveError = { [weak self] msg in
             self?.showWarningAlert(title: localized("保存失败"), message: msg)
         }
 
         engine.onLibraryReloaded = { [weak self] in
+            self?.libraryBrowser?.refreshData(preserveSelection: true)
+        }
+        engine.onExcerptsChanged = { [weak self] in
             self?.libraryBrowser?.refreshData(preserveSelection: true)
         }
 
@@ -140,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let s = engine.settings
         let cur = engine.currentPoem
+        let displayedExcerpt = engine.currentExcerpt
         let poolCount = engine.filteredPool().count
         let fMode = cur?.effectiveForeignMode(settings: s) ?? s.foreignDisplayMode
 
@@ -157,7 +189,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        if let cur {
+        if let displayedExcerpt {
+            let headerItem = NSMenuItem(
+                title: localized("私人诗摘 ·《%@》· %@", String(describing: displayedExcerpt.title), String(describing: displayedExcerpt.author)),
+                action: nil,
+                keyEquivalent: ""
+            )
+            headerItem.isEnabled = false
+            menu.addItem(headerItem)
+            let dateItem = NSMenuItem(
+                title: ExcerptDateFormatter.excerptedLabel(for: displayedExcerpt.createdAt),
+                action: nil,
+                keyEquivalent: ""
+            )
+            dateItem.isEnabled = false
+            menu.addItem(dateItem)
+            let goToPoem = NSMenuItem(title: localized("回到原诗"), action: #selector(actionGoToExcerptSource), keyEquivalent: "")
+            goToPoem.target = self
+            goToPoem.isEnabled = engine.excerptSourcePoem(for: displayedExcerpt) != nil
+            menu.addItem(goToPoem)
+        } else if let cur {
             let titleText = cur.localizedTitle(readingMode: s.readingMode, foreignMode: fMode)
             let authorText = cur.localizedAuthor(readingMode: s.readingMode, foreignMode: fMode)
             let headerItem = NSMenuItem(title: localized("《%@》 · %@", String(describing: titleText), String(describing: authorText)), action: nil, keyEquivalent: "")
@@ -165,7 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(headerItem)
         }
 
-        if let pinNote = engine.pinStatusText {
+        if displayedExcerpt == nil, let pinNote = engine.pinStatusText {
             let pinInfo = NSMenuItem(title: "📌 \(pinNote)", action: nil, keyEquivalent: "")
             pinInfo.isEnabled = false
             menu.addItem(pinInfo)
@@ -184,17 +235,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let isFav = engine.isFavorite(cur)
         let favItem = NSMenuItem(title: isFav ? localized("取消收藏") : localized("收藏此诗"), action: #selector(actionToggleFavorite), keyEquivalent: "f")
         favItem.target = self
-        favItem.isEnabled = (cur != nil)
+        favItem.isEnabled = (cur != nil) && displayedExcerpt == nil
         menu.addItem(favItem)
 
-        let copyItem = NSMenuItem(title: localized("复制全文"), action: #selector(actionCopy), keyEquivalent: "c")
+        let copyItem = NSMenuItem(
+            title: displayedExcerpt == nil ? localized("复制全文") : localized("复制摘录"),
+            action: #selector(actionCopy),
+            keyEquivalent: "c"
+        )
         copyItem.target = self
-        copyItem.isEnabled = (cur != nil)
+        copyItem.isEnabled = (cur != nil) || displayedExcerpt != nil
         menu.addItem(copyItem)
 
         let readerItem = NSMenuItem(title: localized("展开全文阅读"), action: #selector(actionOpenFullReader), keyEquivalent: "")
         readerItem.target = self
-        readerItem.isEnabled = (cur != nil)
+        readerItem.isEnabled = (cur != nil) && displayedExcerpt == nil
         menu.addItem(readerItem)
 
         // Pin submenu
@@ -218,7 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             pinMenu.addItem(unpin)
         }
         let pinRoot = NSMenuItem(title: localized("临时固定当前诗"), action: nil, keyEquivalent: "")
-        pinRoot.isEnabled = (cur != nil)
+        pinRoot.isEnabled = (cur != nil) && displayedExcerpt == nil
         pinRoot.submenu = pinMenu
         menu.addItem(pinRoot)
 
@@ -261,38 +316,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Rotation strategy submenu
         let strategyMenu = NSMenu()
+        strategyMenu.autoenablesItems = false
+        strategyMenu.addItem(NSMenuItem.sectionHeader(title: localized("分类比例")))
+        let recommendedRatioText = localized("现当代 40 · 古典 30 · 近代 15 · 外国 15")
         for wm in CategoryWeightMode.allCases {
-            let item = NSMenuItem(title: wm.displayName, action: #selector(actionSelectWeightMode(_:)), keyEquivalent: "")
+            let shortName: String
+            switch wm {
+            case .equal: shortName = localized("四类均衡")
+            case .recommended: shortName = localized("推荐比例")
+            case .custom: shortName = localized("管理菜单·自定义比例")
+            }
+            let item = NSMenuItem(title: shortName, action: #selector(actionSelectWeightMode(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = wm.rawValue
             item.state = (s.categoryWeightMode == wm) ? .on : .off
+            if wm == .recommended {
+                AppDelegate.configureStrategySubtitle(item, text: recommendedRatioText, subtitleAvailable: true)
+            }
             strategyMenu.addItem(item)
         }
-        let customWeightsItem = NSMenuItem(title: localized("设置自定义分类比例…"), action: #selector(actionEditCustomWeights), keyEquivalent: "")
+        let customWeightsItem = NSMenuItem(title: localized("设置自定义比例…"), action: #selector(actionEditCustomWeights), keyEquivalent: "")
         customWeightsItem.target = self
         strategyMenu.addItem(customWeightsItem)
-        strategyMenu.addItem(.separator())
 
+        strategyMenu.addItem(NSMenuItem.sectionHeader(title: localized("抽选方式")))
         let balCatItem = NSMenuItem(title: localized("按分类权重抽选"), action: #selector(actionToggleBalanceCat), keyEquivalent: "")
         balCatItem.target = self
         balCatItem.state = s.balanceCategories ? .on : .off
         strategyMenu.addItem(balCatItem)
 
-        let balAuthorItem = NSMenuItem(title: localized("作者均衡抽选"), action: #selector(actionToggleBalanceAuthor), keyEquivalent: "")
+        let balAuthorItem = NSMenuItem(title: localized("均衡不同作者"), action: #selector(actionToggleBalanceAuthor), keyEquivalent: "")
         balAuthorItem.target = self
         balAuthorItem.state = s.balanceAuthors ? .on : .off
         strategyMenu.addItem(balAuthorItem)
 
-        let sqrtItem = NSMenuItem(title: localized("作者按作品数平方根（√N）加权"), action: #selector(actionToggleSqrtAuthor), keyEquivalent: "")
+        let sqrtItem = NSMenuItem(title: localized("按作品数量适度加权"), action: #selector(actionToggleSqrtAuthor), keyEquivalent: "")
         sqrtItem.target = self
         sqrtItem.state = s.useSqrtAuthorWeight ? .on : .off
         sqrtItem.isEnabled = s.balanceAuthors
+        sqrtItem.indentationLevel = 1
+        sqrtItem.toolTip = localized("作品较多的作者会获得适当增加的抽选机会，权重按候选作品数量的平方根计算。")
         strategyMenu.addItem(sqrtItem)
 
         let seasonalItem = NSMenuItem(title: localized("应时选诗"), action: #selector(actionToggleSeasonalSelection), keyEquivalent: "")
         seasonalItem.target = self
         seasonalItem.state = s.seasonalSelection ? .on : .off
         strategyMenu.addItem(seasonalItem)
+
+        strategyMenu.addItem(NSMenuItem.sectionHeader(title: localized("私人诗摘")))
+        let revisitItem = NSMenuItem(title: localized("偶遇旧摘"), action: #selector(actionToggleRevisitExcerpts), keyEquivalent: "")
+        revisitItem.target = self
+        revisitItem.state = s.revisitExcerptsEnabled ? .on : .off
+        AppDelegate.configureStrategySubtitle(
+            revisitItem,
+            text: localized("偶尔展示过去摘下的诗句，可能含私人内容"),
+            subtitleAvailable: true
+        )
+        revisitItem.toolTip = localized("偶尔展示过去摘下的诗句，可能含私人内容。默认关闭。")
+        strategyMenu.addItem(revisitItem)
 
         strategyMenu.addItem(.separator())
         let clearMemItem = NSMenuItem(title: localized("清空最近 300 首去重记忆"), action: #selector(actionClearDedupMemory), keyEquivalent: "")
@@ -483,6 +564,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openDirItem.target = self
         libManageMenu.addItem(openDirItem)
 
+        libManageMenu.addItem(.separator())
+        let publicStatus = LibraryStore.publicLibraryBootstrapResult
+        let publicStatusText = publicStatus?.status.shortDescription ?? localized("公版诗库状态未知")
+        let publicItem = NSMenuItem(
+            title: localized("公版诗库：%@", publicStatusText),
+            action: #selector(actionShowPublicLibraryInfo),
+            keyEquivalent: ""
+        )
+        publicItem.target = self
+        if publicStatus?.status.needsAttention == true {
+            publicItem.title = "⚠ " + publicItem.title
+        }
+        libManageMenu.addItem(publicItem)
+
+        if publicStatus?.status.needsAttention == true {
+            let installPublicItem = NSMenuItem(
+                title: localized("用内置官方公版诗库替换（先备份）…"),
+                action: #selector(actionInstallBundledPublicLibrary),
+                keyEquivalent: ""
+            )
+            installPublicItem.target = self
+            libManageMenu.addItem(installPublicItem)
+        }
+
         let hasSnapshot = (lastPreRestoreSnapshotURL != nil || LibraryStore.latestPreRestoreSnapshot(in: engine.libraryDir) != nil)
         if engine.hasPrivateBackup || hasSnapshot {
             libManageMenu.addItem(.separator())
@@ -500,6 +605,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let libManageRoot = NSMenuItem(title: localized("诗库管理"), action: nil, keyEquivalent: "")
         libManageRoot.submenu = libManageMenu
         menu.addItem(libManageRoot)
+
+        let languageMenu = NSMenu()
+        languageMenu.autoenablesItems = false
+        let selectedLanguage = InterfaceLanguage.selection
+        let languageOptions: [(InterfaceLanguageOption, String)] = [
+            (.system, localized("跟随系统")),
+            (.simplifiedChinese, localized("简体中文")),
+            (.english, localized("English"))
+        ]
+        for (option, title) in languageOptions {
+            let item = NSMenuItem(title: title, action: #selector(actionSelectInterfaceLanguage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = selectedLanguage == option ? .on : .off
+            languageMenu.addItem(item)
+        }
+        let languageRoot = NSMenuItem(title: localized("界面语言"), action: nil, keyEquivalent: "")
+        languageRoot.submenu = languageMenu
+        menu.addItem(languageRoot)
 
         menu.addItem(.separator())
 
@@ -519,6 +643,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
+    static func configureStrategySubtitle(_ item: NSMenuItem, text: String, subtitleAvailable: Bool) {
+        item.toolTip = text
+        if subtitleAvailable, #available(macOS 14.4, *) {
+            item.subtitle = text
+        }
+    }
+
+    func buildDesktopContextMenu(for poem: NormalizedPoem?) -> NSMenu? {
+        let menu = NSMenu()
+        if let excerpt = engine.currentExcerpt {
+            let header = NSMenuItem(
+                title: localized("私人诗摘 ·《%@》", excerpt.title),
+                action: nil,
+                keyEquivalent: ""
+            )
+            header.isEnabled = false
+            menu.addItem(header)
+            menu.addItem(desktopMenuItem(localized("复制摘录"), action: #selector(actionDesktopCopy), key: nil))
+            let go = desktopMenuItem(localized("回到原诗"), action: #selector(actionDesktopGoToExcerptSource), key: nil)
+            go.isEnabled = engine.excerptSourcePoem(for: excerpt) != nil
+            menu.addItem(go)
+            menu.addItem(.separator())
+            menu.addItem(desktopMenuItem(localized("打开诗库…"), action: #selector(actionDesktopOpenBrowser), key: nil))
+            return menu
+        }
+
+        guard let poem else {
+            menu.addItem(desktopMenuItem(localized("打开诗库…"), action: #selector(actionDesktopOpenBrowser), key: nil))
+            return menu
+        }
+
+        let fMode = poem.effectiveForeignMode(settings: engine.settings)
+        let header = NSMenuItem(
+            title: localized("《%@》 · %@", poem.localizedTitle(readingMode: engine.settings.readingMode, foreignMode: fMode), poem.localizedAuthor(readingMode: engine.settings.readingMode, foreignMode: fMode)),
+            action: nil,
+            keyEquivalent: ""
+        )
+        header.isEnabled = false
+        menu.addItem(header)
+
+        let fav = desktopMenuItem(
+            engine.isFavorite(poem) ? localized("取消收藏") : localized("收藏此诗"),
+            action: #selector(actionDesktopFavorite),
+            key: poem.key
+        )
+        menu.addItem(fav)
+
+        let excluded = desktopMenuItem(
+            engine.isExcluded(poem) ? localized("恢复轮播") : localized("不再轮播"),
+            action: #selector(actionDesktopToggleExclude),
+            key: poem.key
+        )
+        menu.addItem(excluded)
+
+        let hidden = desktopMenuItem(
+            engine.isHidden(poem) ? localized("恢复显示") : localized("隐藏此诗"),
+            action: #selector(actionDesktopToggleHide),
+            key: poem.key
+        )
+        menu.addItem(hidden)
+
+        menu.addItem(.separator())
+        menu.addItem(desktopMenuItem(localized("复制全文"), action: #selector(actionDesktopCopy), key: nil))
+        menu.addItem(desktopMenuItem(localized("展开全文阅读"), action: #selector(actionDesktopOpenReader), key: nil))
+        menu.addItem(desktopMenuItem(localized("打开诗库…"), action: #selector(actionDesktopOpenBrowser), key: nil))
+        return menu
+    }
+
+    private func desktopMenuItem(_ title: String, action: Selector, key: String?) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.representedObject = key
+        return item
+    }
+
+    @objc private func actionDesktopFavorite(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String, let poem = engine.poemsByKey[key] else { return }
+        _ = engine.setFavorite(poem, isFavorite: !engine.isFavorite(poem))
+    }
+
+    @objc private func actionDesktopToggleExclude(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String, let poem = engine.poemsByKey[key] else { return }
+        _ = engine.setExcluded([poem], isExcluded: !engine.isExcluded(poem))
+    }
+
+    @objc private func actionDesktopToggleHide(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String, let poem = engine.poemsByKey[key] else { return }
+        _ = engine.setHidden([poem], isHidden: !engine.isHidden(poem))
+    }
+
+    @objc private func actionDesktopCopy() { copyCurrentPoem() }
+    @objc private func actionDesktopOpenReader() { openFullReaderForCurrentPoem() }
+    @objc private func actionDesktopOpenBrowser() { ensureLibraryBrowser().present() }
+    @objc private func actionDesktopGoToExcerptSource() { actionGoToExcerptSource() }
+
     private func copyPoem(_ poem: NormalizedPoem) {
         let s = engine.settings
         let fMode = poem.effectiveForeignMode(settings: s)
@@ -529,11 +748,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func copyCurrentPoem() {
+        if let excerpt = engine.currentExcerpt {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(excerpt.text, forType: .string)
+            return
+        }
         guard let cur = engine.currentPoem else { return }
         copyPoem(cur)
     }
 
     private func openFullReaderForCurrentPoem() {
+        guard engine.currentExcerpt == nil else {
+            showWarningAlert(
+                title: localized("当前是私人诗摘"),
+                message: localized("旧摘可在桌面卡片中完整滚动阅读；请先切换回正常诗卡，再展开整首原诗。")
+            )
+            return
+        }
         guard let cur = engine.currentPoem else { return }
         if fullReaderPanel == nil {
             let panel = FullPoemReaderPanel()
@@ -553,6 +785,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             panel.onVisibilityChanged = { [weak self] visible in
                 self?.engine.setReaderOpen(visible)
+            }
+            panel.onExtractExcerpt = { [weak self] poem, text, type in
+                guard let self else { return .failure(ExcerptStoreError.invalidSource) }
+                return self.engine.addExcerpt(
+                    poem: poem,
+                    selectedText: text,
+                    textType: type,
+                    settings: self.engine.settings
+                )
             }
             fullReaderPanel = panel
         }
@@ -587,6 +828,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         browser.onCopyPoem = { [weak self] poem in
             self?.copyPoem(poem)
         }
+        browser.onExtractExcerpt = { [weak self] poem, text, type in
+            guard let self else { return .failure(ExcerptStoreError.invalidSource) }
+            return self.engine.addExcerpt(
+                poem: poem,
+                selectedText: text,
+                textType: type,
+                settings: self.engine.settings
+            )
+        }
         libraryBrowser = browser
         return browser
     }
@@ -603,18 +853,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func actionNext() { engine.next(isManual: true) }
     @objc private func actionPrevious() { engine.previous() }
-    @objc private func actionToggleFavorite() { _ = engine.toggleFavoriteCurrent() }
+    @objc private func actionToggleFavorite() {
+        guard engine.currentExcerpt == nil else { return }
+        _ = engine.toggleFavoriteCurrent()
+    }
     @objc private func actionCopy() { copyCurrentPoem() }
     @objc private func actionOpenFullReader() { openFullReaderForCurrentPoem() }
     @objc private func actionOpenLibraryBrowser() { ensureLibraryBrowser().present() }
 
     @objc private func actionPinMinutes(_ sender: NSMenuItem) {
+        guard engine.currentExcerpt == nil else { return }
         engine.pinCurrentPoem(.minutes(sender.tag))
     }
     @objc private func actionPinToday() {
+        guard engine.currentExcerpt == nil else { return }
         engine.pinCurrentPoem(.untilEndOfToday)
     }
     @objc private func actionPinManual() {
+        guard engine.currentExcerpt == nil else { return }
         engine.pinCurrentPoem(.untilManual)
     }
     @objc private func actionUnpin() {
@@ -801,6 +1057,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.updateSettings { $0.seasonalSelection.toggle() }
     }
 
+    @objc private func actionToggleRevisitExcerpts() {
+        engine.updateSettings { $0.revisitExcerptsEnabled.toggle() }
+    }
+
+    @objc private func actionSelectInterfaceLanguage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let option = InterfaceLanguageOption(rawValue: raw) else { return }
+        InterfaceLanguage.setSelection(option)
+        if InterfaceLanguage.preferredLanguageCode != InterfaceLanguage.activeLanguageCode {
+            showInterfaceLanguageRestartPrompt()
+        }
+    }
+
+    private func showInterfaceLanguageRestartPrompt() {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = localized("重新启动 Poement 以应用语言")
+        alert.informativeText = localized("界面语言将在下次启动时生效。你可以继续使用当前窗口，稍后手动重新打开 Poement。")
+        alert.addButton(withTitle: localized("稍后重启"))
+        testingLanguageRestartPromptObserver?(alert)
+        if testingSuppressLanguageRestartPrompt { return }
+        NSApp.activate(ignoringOtherApps: true)
+        _ = alert.runModal()
+    }
+
+    @objc private func actionGoToExcerptSource() {
+        guard let excerpt = engine.currentExcerpt else { return }
+        guard let poem = engine.excerptSourcePoem(for: excerpt) else {
+            showWarningAlert(
+                title: localized("原诗暂不可用"),
+                message: localized("这首原诗已被删除或不再位于当前诗库中；摘录本身仍保留。")
+            )
+            return
+        }
+        if engine.isHidden(poem) {
+            ensureLibraryBrowser().openManagement(.hidden, selectPoemKey: poem.key)
+            return
+        }
+        engine.showSpecificPoem(poem)
+    }
+
     @objc private func actionClearDedupMemory() {
         engine.clearDedupMemory()
     }
@@ -866,6 +1163,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func actionReload() {
         engine.reloadLibraries(advanceIfNeeded: false)
+    }
+
+    @objc private func actionShowPublicLibraryInfo() {
+        let alert = NSAlert()
+        alert.messageText = localized("公版诗库")
+        if let result = LibraryStore.publicLibraryBootstrapResult {
+            alert.informativeText = PublicLibraryManager.describe(result: result)
+        } else {
+            alert.informativeText = localized("尚未初始化公版诗库。")
+        }
+        alert.addButton(withTitle: localized("好"))
+        alert.addButton(withTitle: localized("打开诗库文件夹"))
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSWorkspace.shared.open(engine.libraryDir)
+        }
+    }
+
+    @objc private func actionInstallBundledPublicLibrary() {
+        let alert = NSAlert()
+        alert.messageText = localized("用内置官方公版诗库替换？")
+        alert.informativeText = localized("当前公版诗库会先完整备份到 public-library-backups，然后用应用内置的公版诗库替换。私人诗库、收藏、阅读历史和设置不会改动。")
+        alert.addButton(withTitle: localized("替换并备份"))
+        alert.addButton(withTitle: localized("取消"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let result = PublicLibraryManager.installBundledLibrary(force: true)
+        LibraryStore.publicLibraryBootstrapResult = result
+        engine.reloadLibraries(advanceIfNeeded: false)
+
+        let info = NSAlert()
+        info.messageText = result.status.shortDescription
+        info.informativeText = PublicLibraryManager.describe(result: result)
+        info.addButton(withTitle: localized("好"))
+        info.runModal()
     }
 
     @objc private func actionImportFromFiles() {
@@ -968,6 +1299,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
             let removed = try LibraryStore.removePrivatePoems(ids: ids, in: dir)
+            let keys = Set(ids.map { "private:\($0)" })
+            if case .failure(let error) = engine.detachExcerptsForPrivateRemoval(poemKeys: keys) {
+                showWarningAlert(title: localized("诗摘来源关联保存失败"), message: error.localizedDescription)
+            }
             ImportRecord.clear(in: dir)
             engine.reloadLibraries(advanceIfNeeded: true)
             libraryBrowser?.refreshData(preserveSelection: false)

@@ -30,7 +30,7 @@ THE SOFTWARE.
 Additional modern poetry originals
 Chinese originals: Wikisource, individual source revision URLs are preserved in each JSON entry. Original works marked public domain by the source.
 English originals: Project Gutenberg ebook 58611; poets.org/poem/when-you-are-old; poets.org/poem/lake-isle-innisfree; poets.org/poem/there-will-come-soft-rains. Sources are historical originals with US public-domain status; status in other jurisdictions can differ.
-New Chinese translations were prepared for this widget, not taken from published translations, and are covered by this package MIT license.
+Chinese translations in the baseline collection were prepared for this widget and were not taken from published named translations. Project-authored translations are covered by the package MIT license. Exceptions are identified per entry and in the revision notes below; for example, the five Tagore translations are Zheng Zhenduo's 1922 translation, not a project translation. AI assistance is disclosed below and is not claimed to be professional human copy-editing.
 
 
 Revised 500-work expansion
@@ -50,3 +50,14 @@ Additional Song Ci expansion (1,059 works)
 Source: https://github.com/chinese-poetry/chinese-poetry
 Revision: b8594f81a89752241442f2ce267d6f66f96704ee
 Files: 宋词/ci.song.*.json (23 files, filtered for 秦观, 苏轼, 贺铸, 周邦彦, 姜夔, 黄庭坚), deduplicated against existing entries and licensed under the same MIT License above.
+
+Poement 1.7.0 public-library revision 2026.12.1
+The bundled public library stays at 2,448 works. All 2,448 public IDs are unchanged in this revision. The revision removes editorial single-character brackets from seven Tang poems, fixes one U+FFFD corruption in Huang Tingjian's 鼓笛令 (restoring the rare character 𡱰, U+21C70), and restores the missing 于 in three modern poems (Lu Xun's 影的告别 and Dai Wangshu's 林下的小语 and 对于天的怀乡病). No foreign poem was retranslated in this revision. The detailed correction record is in docs/LIBRARY-CORRECTIONS-1.6.1.md.
+
+Foreign translation composition (300 works)
+- 286 works are AI-assisted new Chinese translations prepared for this widget. They are not existing named translators' published versions. They are provided under the package MIT license and have not been professionally copy-edited.
+- 9 works are project self-translations whose entry metadata says 本组件自译 or 本组件自译（非出版译文）. The metadata does not specify the tool or workflow; they are not claimed to be human-reviewed. They are provided under the package MIT license.
+- 5 works are Zheng Zhenduo's 1922 Chinese translation of Tagore's Stray Birds, numbers 1, 6, 82, 120 and 193. They are not MIT-licensed project translations. Zheng Zhenduo died in 1958; the translation is public domain in mainland China under the life-plus-50 term and, based on its 1922 publication, in the United States. Status in other jurisdictions may differ. Source: https://www.xuoda.com/xdmj/zzd/fnj/000.htm. The original English text is from Project Gutenberg ebook 6524.
+299 of the 300 foreign entries carry parallelLines. Matsuo Basho's 古池 has no parallelLines field; its Chinese translation is a project self-translation and is presented as a three-part rendering. This formatting difference is intentional and is not a missing translation.
+
+No entry in this revision changes the rights status of any poem or translation. The app code remains MIT-licensed; the MIT license does not automatically apply to third-party translations.

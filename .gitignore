@@ -20,8 +20,34 @@ reading-state.json
 data/reading-state.json
 last-import.json
 data/last-import.json
+excerpts.json
+data/excerpts.json
+excerpts-*.json
+data/excerpts-*.json
+revisit-state.json
+data/revisit-state.json
+poem-preferences.json
+data/poem-preferences.json
+recycle-bin.json
+data/recycle-bin.json
+recycle-bin-*.json
+data/recycle-bin-*.json
+public-library-state.json
+data/public-library-state.json
+public-library-upgrade.json
+data/public-library-upgrade.json
 backups/
 data/backups/
+public-library-backups/
+data/public-library-backups/
+recycle-bin-backups/
+data/recycle-bin-backups/
+
+# Atomic-write temporary files and interrupted upgrade/rollback staging.
+.*.json.tmp.*
+.*.json.tmp
+.*.tmp
+.*.tmp.*
 
 # IDE / editors
 .vscode/
