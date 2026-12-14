@@ -23,7 +23,7 @@ if git grep -n -E '/Users/[^/]+/' -- \
 fi
 
 # 3. Private runtime files, backups, or imported fonts must never be tracked.
-if git ls-files | grep -iE '(^|/)(my-poems\.json|my-poems-.*\.json|settings\.json|favorites\.json|reading-state\.json)$|(^|/)backups/|\.(ttf|otf|ttc|otc)$'; then
+if git ls-files | grep -iE '(^|/)(my-poems\.json|my-poems-.*\.json|settings\.json|favorites\.json|reading-state\.json|last-import\.json)$|(^|/)backups/|\.(ttf|otf|ttc|otc)$'; then
     echo "ERROR: private runtime file, backup, or font file is tracked." >&2
     failed=1
 fi

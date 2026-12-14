@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let engine: RotationEngine
     private let window = DesktopPoemWindow()
     private var addPanel: AddPoemPanel?
+    private var importPanel: ImportPreviewWindow?
     private var fullReaderPanel: FullPoemReaderPanel?
     private var libraryBrowser: LibraryBrowserWindowController?
     private var statusItem: NSStatusItem!
@@ -459,6 +460,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addItem.target = self
         libManageMenu.addItem(addItem)
 
+        let importFileItem = NSMenuItem(title: localized("从文件导入诗歌…"), action: #selector(actionImportFromFiles), keyEquivalent: "")
+        importFileItem.target = self
+        libManageMenu.addItem(importFileItem)
+
+        let importClipItem = NSMenuItem(title: localized("从剪贴板导入诗歌…"), action: #selector(actionImportFromClipboard), keyEquivalent: "")
+        importClipItem.target = self
+        libManageMenu.addItem(importClipItem)
+
+        if let record = ImportRecord.load(in: engine.libraryDir) {
+            let undoImportItem = NSMenuItem(title: localized("撤销上次导入（%@ 首）…", String(record.ids.count)), action: #selector(actionUndoImport), keyEquivalent: "")
+            undoImportItem.target = self
+            libManageMenu.addItem(undoImportItem)
+        }
+        libManageMenu.addItem(.separator())
+
         let reloadItem = NSMenuItem(title: localized("重新加载诗库"), action: #selector(actionReload), keyEquivalent: "r")
         reloadItem.target = self
         libManageMenu.addItem(reloadItem)
@@ -850,6 +866,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func actionReload() {
         engine.reloadLibraries(advanceIfNeeded: false)
+    }
+
+    @objc private func actionImportFromFiles() {
+        let panel = NSOpenPanel()
+        panel.title = localized("从文件导入诗歌…")
+        panel.message = localized("支持 JSON、TXT 与 Markdown，可多选。导入前会先预览并去重。")
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        var allowedTypes: [UTType] = [.json, .plainText]
+        for ext in PoemImporter.supportedExtensions {
+            if let ut = UTType(filenameExtension: ext), !allowedTypes.contains(ut) {
+                allowedTypes.append(ut)
+            }
+        }
+        panel.allowedContentTypes = allowedTypes
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+
+        var drafts: [ImportDraft] = []
+        var warnings: [String] = []
+        for url in panel.urls {
+            do {
+                drafts.append(contentsOf: try PoemImporter.parseFile(url))
+            } catch {
+                warnings.append(error.localizedDescription)
+            }
+        }
+        let name = panel.urls.count == 1 ? panel.urls[0].lastPathComponent : localized("%@ 个文件", String(panel.urls.count))
+        guard !drafts.isEmpty else {
+            showWarningAlert(title: localized("没有可导入的诗歌"), message: warnings.joined(separator: "\n"))
+            return
+        }
+        presentImportPreview(drafts: drafts, sourceName: name, warnings: warnings)
+    }
+
+    @objc private func actionImportFromClipboard() {
+        let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let drafts = text.isEmpty ? [] : PoemImporter.parse(text: text, sourceName: localized("剪贴板"))
+        guard !drafts.isEmpty else {
+            showWarningAlert(
+                title: localized("剪贴板中没有识别到诗歌"),
+                message: localized("请复制文本或 JSON。每首诗第一行为诗名、第二行为作者，多首之间用 --- 或两个空行分隔。")
+            )
+            return
+        }
+        presentImportPreview(drafts: drafts, sourceName: localized("剪贴板"), warnings: [])
+    }
+
+    private func presentImportPreview(drafts: [ImportDraft], sourceName: String, warnings: [String]) {
+        if importPanel == nil {
+            let panel = ImportPreviewWindow()
+            panel.onImport = { [weak self] chosen, source in
+                guard let self else { return .success(0) }
+                do {
+                    let result = try LibraryStore.appendPrivatePoems(
+                        chosen.map(PoemImporter.privateDraft(from:)),
+                        idPrefix: PoemImporter.batchIDPrefix(),
+                        in: self.engine.libraryDir
+                    )
+                    try? ImportRecord(date: Date(), source: source, ids: result.added.map(\.id)).save(in: self.engine.libraryDir)
+                    self.engine.reloadLibraries(advanceIfNeeded: false)
+                    if let first = result.added.first {
+                        self.engine.showSpecificPoem(first)
+                    }
+                    self.libraryBrowser?.refreshData(preserveSelection: true)
+                    self.showWarningAlert(
+                        title: localized("导入完成"),
+                        message: localized("已导入 %@ 首到私人诗库。导入前的诗库已自动备份，可在「诗库管理」中撤销本次导入。", String(result.added.count))
+                    )
+                    return .success(result.added.count)
+                } catch {
+                    return .failure(error)
+                }
+            }
+            importPanel = panel
+        }
+        importPanel?.present(drafts: drafts, sourceName: sourceName, warnings: warnings) { [weak self] in
+            guard let self else { return [] }
+            return self.engine.publicPoems + self.engine.privatePoems
+        }
+    }
+
+    @objc private func actionUndoImport() {
+        let dir = engine.libraryDir
+        guard let record = ImportRecord.load(in: dir) else {
+            showWarningAlert(title: localized("没有可撤销的导入"), message: localized("未找到上次导入记录。"))
+            return
+        }
+        let ids = Set(record.ids)
+        let present = engine.privatePoems.filter { ids.contains($0.id) }.count
+        let fmt = DateFormatter()
+        fmt.dateStyle = .medium
+        fmt.timeStyle = .short
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = localized("撤销上次导入")
+        alert.informativeText = localized("来源：%@\n时间：%@\n将从私人诗库移除本次导入的 %@ 首（导入后另行添加的诗不受影响）。\n\n移除前会自动备份当前诗库。", record.source, fmt.string(from: record.date), String(present))
+        alert.addButton(withTitle: localized("撤销导入"))
+        alert.addButton(withTitle: localized("取消"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            let removed = try LibraryStore.removePrivatePoems(ids: ids, in: dir)
+            ImportRecord.clear(in: dir)
+            engine.reloadLibraries(advanceIfNeeded: true)
+            libraryBrowser?.refreshData(preserveSelection: false)
+            showWarningAlert(title: localized("已撤销导入"), message: localized("已移除 %@ 首。", String(removed)))
+        } catch {
+            showWarningAlert(title: localized("撤销失败"), message: error.localizedDescription)
+        }
     }
 
     @objc private func actionOpenLibraryFolder() {

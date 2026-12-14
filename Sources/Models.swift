@@ -658,6 +658,38 @@ enum LibraryError: LocalizedError {
     }
 }
 
+struct PrivatePoemDraft {
+    var title: String
+    var author: String
+    var era: String
+    var text: String
+    var language: String?
+    var category: String
+    var tags: [String]
+    var source: String?
+
+    func jsonObject(id: String) -> [String: Any] {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEra = era.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanText = text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        var obj: [String: Any] = [
+            "id": id,
+            "title": cleanTitle,
+            "author": cleanAuthor,
+            "category": category,
+            "text": cleanText,
+            "tags": tags.filter { !$0.isEmpty },
+            "favorite": false,
+            "rights": "仅限本机个人欣赏收藏，勿公开分发。"
+        ]
+        if !cleanEra.isEmpty { obj["era"] = cleanEra }
+        if let language, !language.isEmpty { obj["language"] = language }
+        if let source, !source.isEmpty { obj["source"] = source }
+        return obj
+    }
+}
+
 enum PrivateBackupKind {
     case regular
     case preRestore
@@ -1069,88 +1101,131 @@ final class LibraryStore {
     }
 
     static func appendPrivatePoem(title: String, author: String, era: String, text: String, in libraryDir: URL) throws -> NormalizedPoem {
+        let cleanAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEra = era.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = PrivatePoemDraft(
+            title: title,
+            author: cleanAuthor,
+            era: cleanEra.isEmpty ? "当代" : cleanEra,
+            text: text,
+            language: "zh",
+            category: "contemporary",
+            tags: ["中国", "现当代诗", cleanAuthor],
+            source: nil
+        )
+        let result = try appendPrivatePoems([draft], in: libraryDir)
+        guard let added = result.added.first else {
+            throw LibraryError.postWriteValidationFailed(localized("数量或作品 ID 校验不一致"))
+        }
+        return added
+    }
+
+    /// Reads and validates my-poems.json for a read-modify-write cycle and takes a regular backup first.
+    private static func loadPrivateForWrite(_ myURL: URL, libraryDir: URL) throws -> (array: [[String: Any]], ids: Set<String>, modDate: Date?, backup: URL?) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: myURL.path) else { return ([], [], nil, nil) }
+        let modDate = (try? fm.attributesOfItem(atPath: myURL.path)[.modificationDate]) as? Date
+        let data = try Data(contentsOf: myURL)
+        let trimmedText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmedText.isEmpty else { return ([], [], modDate, nil) }
+        let obj: Any
+        do {
+            obj = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw LibraryError.corruptPrivateFile(localized("JSON 解析失败（%@）", String(describing: error.localizedDescription)))
+        }
+        guard let existingArray = obj as? [[String: Any]] else {
+            throw LibraryError.corruptPrivateFile(localized("根节点必须是 JSON 对象数组"))
+        }
+        let validatedExisting = try loadLibrary(from: myURL, origin: .privateLib)
+        let backup = try createPrivateBackup(of: myURL, in: libraryDir, kind: .regular)
+        return (existingArray, Set(validatedExisting.map(\.id)), modDate, backup)
+    }
+
+    private static func ensureUnmodified(_ myURL: URL, since expected: Date?) throws {
+        guard let expected, FileManager.default.fileExists(atPath: myURL.path) else { return }
+        let current = (try? FileManager.default.attributesOfItem(atPath: myURL.path)[.modificationDate]) as? Date
+        if current != expected {
+            throw LibraryError.externalModification("my-poems.json")
+        }
+    }
+
+    /// Appends several poems in one atomic write with a single backup, post-write verification and rollback.
+    static func appendPrivatePoems(_ drafts: [PrivatePoemDraft], idPrefix: String = "my-user-", in libraryDir: URL) throws -> (added: [NormalizedPoem], backup: URL?) {
+        guard !drafts.isEmpty else { return ([], nil) }
         let fm = FileManager.default
         try fm.createDirectory(at: libraryDir, withIntermediateDirectories: true)
         let myURL = libraryDir.appendingPathComponent("my-poems.json")
 
-        var array: [[String: Any]] = []
-        var existingIDs = Set<String>()
-        var origModDate: Date? = nil
-        var backupURL: URL? = nil
+        let loaded = try loadPrivateForWrite(myURL, libraryDir: libraryDir)
+        var array = loaded.array
+        let existingIDs = loaded.ids
+        var usedIDs = existingIDs
+        var newIDs: [String] = []
 
-        if fm.fileExists(atPath: myURL.path) {
-            origModDate = (try? fm.attributesOfItem(atPath: myURL.path)[.modificationDate]) as? Date
-            let data = try Data(contentsOf: myURL)
-            let trimmedText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !trimmedText.isEmpty {
-                let obj: Any
-                do {
-                    obj = try JSONSerialization.jsonObject(with: data)
-                } catch {
-                    throw LibraryError.corruptPrivateFile(localized("JSON 解析失败（%@）", String(describing: error.localizedDescription)))
-                }
-                guard let existingArray = obj as? [[String: Any]] else {
-                    throw LibraryError.corruptPrivateFile(localized("根节点必须是 JSON 对象数组"))
-                }
-                let validatedExisting = try loadLibrary(from: myURL, origin: .privateLib)
-                existingIDs = Set(validatedExisting.map(\.id))
-                array = existingArray
-                backupURL = try createPrivateBackup(of: myURL, in: libraryDir, kind: .regular)
+        for draft in drafts {
+            var id = "\(idPrefix)\(UUID().uuidString.prefix(8).lowercased())"
+            while usedIDs.contains(id) {
+                id = "\(idPrefix)\(UUID().uuidString.prefix(8).lowercased())"
             }
+            usedIDs.insert(id)
+            newIDs.append(id)
+            array.append(draft.jsonObject(id: id))
         }
-
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanEra = era.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanText = text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-
-        var id = "my-user-\(UUID().uuidString.prefix(8).lowercased())"
-        while existingIDs.contains(id) {
-            id = "my-user-\(UUID().uuidString.prefix(8).lowercased())"
-        }
-
-        let newObj: [String: Any] = [
-            "id": id,
-            "title": cleanTitle,
-            "author": cleanAuthor,
-            "era": cleanEra.isEmpty ? "当代" : cleanEra,
-            "language": "zh",
-            "category": "contemporary",
-            "text": cleanText,
-            "tags": ["中国", "现当代诗", cleanAuthor],
-            "favorite": false,
-            "rights": "仅限本机个人欣赏收藏，勿公开分发。"
-        ]
-
-        let expectedCount = array.count + 1
-        array.append(newObj)
-
+        let expectedCount = array.count
         let outData = try JSONSerialization.data(withJSONObject: array, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
 
-        // Verify no concurrent external edit before replacing
-        if let expectedMod = origModDate, fm.fileExists(atPath: myURL.path) {
-            let currentMod = (try? fm.attributesOfItem(atPath: myURL.path)[.modificationDate]) as? Date
-            if currentMod != expectedMod {
-                throw LibraryError.externalModification("my-poems.json")
-            }
-        }
-
+        try ensureUnmodified(myURL, since: loaded.modDate)
         try atomicWrite(data: outData, to: myURL)
 
-        // Post-write reload and verification
         do {
             let reloaded = try loadLibrary(from: myURL, origin: .privateLib)
             let reloadedIDs = Set(reloaded.map(\.id))
             guard reloaded.count == expectedCount,
-                  reloadedIDs.contains(id),
                   existingIDs.isSubset(of: reloadedIDs),
-                  let added = reloaded.first(where: { $0.id == id }) else {
+                  Set(newIDs).isSubset(of: reloadedIDs) else {
                 throw LibraryError.postWriteValidationFailed(localized("数量或作品 ID 校验不一致"))
             }
-            return added
+            let byID = Dictionary(reloaded.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            return (newIDs.compactMap { byID[$0] }, loaded.backup)
         } catch {
-            if let backupURL {
-                try? _ = restorePrivateBackup(from: backupURL, in: libraryDir)
+            if let backup = loaded.backup {
+                try? _ = restorePrivateBackup(from: backup, in: libraryDir)
+            }
+            if error is LibraryError {
+                throw error
+            }
+            throw LibraryError.postWriteValidationFailed(error.localizedDescription)
+        }
+    }
+
+    /// Removes poems by id (used to undo an import). Returns the number actually removed.
+    @discardableResult
+    static func removePrivatePoems(ids: Set<String>, in libraryDir: URL) throws -> Int {
+        let myURL = libraryDir.appendingPathComponent("my-poems.json")
+        guard !ids.isEmpty, FileManager.default.fileExists(atPath: myURL.path) else { return 0 }
+        let loaded = try loadPrivateForWrite(myURL, libraryDir: libraryDir)
+        let kept = loaded.array.filter { obj in
+            guard let id = (obj["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return true }
+            return !ids.contains(id)
+        }
+        let removed = loaded.array.count - kept.count
+        guard removed > 0 else { return 0 }
+        let expectedIDs = loaded.ids.subtracting(ids)
+        let outData = try JSONSerialization.data(withJSONObject: kept, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+
+        try ensureUnmodified(myURL, since: loaded.modDate)
+        try atomicWrite(data: outData, to: myURL)
+
+        do {
+            let reloaded = try loadLibrary(from: myURL, origin: .privateLib)
+            guard reloaded.count == kept.count, Set(reloaded.map(\.id)) == expectedIDs else {
+                throw LibraryError.postWriteValidationFailed(localized("数量或作品 ID 校验不一致"))
+            }
+            return removed
+        } catch {
+            if let backup = loaded.backup {
+                try? _ = restorePrivateBackup(from: backup, in: libraryDir)
             }
             if error is LibraryError {
                 throw error

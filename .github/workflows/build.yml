@@ -44,7 +44,7 @@ jobs:
           grep -qw arm64 <<< "$archs"
           grep -qw x86_64 <<< "$archs"
           diff -r Poement.app "$app"
-          test -z "$(find "$app" \( -name my-poems.json -o -name 'my-poems-*.json' -o -name settings.json -o -name favorites.json -o -name reading-state.json -o -iname '*.tt[fc]' -o -iname '*.ot[fc]' \))"
+          test -z "$(find "$app" \( -name my-poems.json -o -name 'my-poems-*.json' -o -name settings.json -o -name favorites.json -o -name reading-state.json -o -name last-import.json -o -iname '*.tt[fc]' -o -iname '*.ot[fc]' \))"
 
       - name: Verify DMG payload
         run: |
@@ -57,7 +57,7 @@ jobs:
           test -L "$mount_point/Applications"
           test -f "$mount_point/.background/background.png"
           test -z "$(find "$mount_point" -maxdepth 1 -name '*.textClipping')"
-          test -z "$(find "$mount_point/Poement.app" \( -name my-poems.json -o -name 'my-poems-*.json' -o -name settings.json -o -name favorites.json -o -name reading-state.json -o -iname '*.tt[fc]' -o -iname '*.ot[fc]' \))"
+          test -z "$(find "$mount_point/Poement.app" \( -name my-poems.json -o -name 'my-poems-*.json' -o -name settings.json -o -name favorites.json -o -name reading-state.json -o -name last-import.json -o -iname '*.tt[fc]' -o -iname '*.ot[fc]' \))"
           archs="$(lipo -archs "$mount_point/Poement.app/Contents/MacOS/Poement")"
           grep -qw arm64 <<< "$archs"
           grep -qw x86_64 <<< "$archs"

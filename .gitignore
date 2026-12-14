@@ -18,6 +18,8 @@ settings.json
 favorites.json
 reading-state.json
 data/reading-state.json
+last-import.json
+data/last-import.json
 backups/
 data/backups/
 
