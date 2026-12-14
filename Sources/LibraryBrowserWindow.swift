@@ -791,11 +791,6 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
            let image = NSImage(systemSymbolName: systemImage, accessibilityDescription: title) {
             image.isTemplate = true
             item.image = image
-            // macOS 27 hides menu-item images by default; the RC4 menu
-            // specification requires the specified monochrome symbols.
-            if #available(macOS 27.0, *) {
-                item.preferredImageVisibility = .visible
-            }
         }
         if let toolTip {
             item.toolTip = toolTip

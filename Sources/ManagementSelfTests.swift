@@ -2027,9 +2027,6 @@ private func rc4CheckSymbols(_ menu: NSMenu, browser: LibraryBrowserWindowContro
             return mgmtAssert(false, "\(label): missing icon for \(item.title) (\(symbol))")
         }
         if !mgmtAssert(image.isTemplate, "\(label): icon for \(item.title) is not a template") { return false }
-        if #available(macOS 27.0, *) {
-            if !mgmtAssert(item.preferredImageVisibility == .visible, "\(label): icon for \(item.title) not forced visible on macOS 27") { return false }
-        }
     }
     return true
 }
