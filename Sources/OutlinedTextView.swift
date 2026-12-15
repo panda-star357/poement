@@ -883,26 +883,49 @@ enum PoemAttributedBuilder {
         }
     }
 
-    static func buildEyebrow(palette: Palette, subtitle: String? = nil) -> NSAttributedString {
+    static func buildEyebrow(palette: Palette, subtitle: String? = nil, maxWidth: CGFloat? = nil) -> NSAttributedString {
         let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         let para = NSMutableParagraphStyle()
         para.lineSpacing = 0
         para.lineBreakMode = .byTruncatingTail
-        let out = NSMutableAttributedString(string: localized("片刻 · 诗"), attributes: [
+        let base = NSMutableAttributedString(string: localized("片刻 · 诗"), attributes: [
             .font: font,
             .foregroundColor: palette.secondary,
             .kern: 3.2,
             .paragraphStyle: para
         ])
-        if let subtitle, !subtitle.isEmpty {
-            out.append(NSAttributedString(string: "  ·  \(subtitle)", attributes: [
-                .font: NSFont.systemFont(ofSize: 10.5, weight: .regular),
-                .foregroundColor: palette.secondary.withAlphaComponent(0.78),
-                .kern: 0.6,
-                .paragraphStyle: para
-            ]))
+        guard let subtitle, !subtitle.isEmpty else { return base }
+        let subtitleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .regular),
+            .foregroundColor: palette.secondary.withAlphaComponent(0.78),
+            .kern: 0.6,
+            .paragraphStyle: para
+        ]
+        let prefix = "  ·  "
+        func makeFull(_ text: String) -> NSMutableAttributedString {
+            let out = NSMutableAttributedString(attributedString: base)
+            out.append(NSAttributedString(string: text, attributes: subtitleAttrs))
+            return out
         }
-        return out
+        let full = makeFull(prefix + subtitle)
+        guard let maxWidth, full.size().width > maxWidth else { return full }
+        // Narrow cards: secondary pin/status hints must never be covered by the
+        // top-right tools or collapse into a dangling bracket/ellipsis. Hide
+        // the hint when there is no meaningful room; otherwise keep a graceful
+        // tail-truncated label. Full pin timing remains available in the
+        // paperclip tooltip.
+        let remaining = maxWidth - base.size().width
+        guard remaining >= 64 else { return base }
+        let characters = Array(subtitle)
+        var keep = characters.count
+        while keep > 0 {
+            let candidate = makeFull(prefix + String(characters.prefix(keep)) + "…")
+            if candidate.size().width <= maxWidth {
+                return candidate
+            }
+            keep -= 1
+        }
+        return base
     }
 
     enum VerseLayoutStyle {

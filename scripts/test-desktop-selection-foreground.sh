@@ -101,8 +101,7 @@ PY
         if grep -q 'DESKTOP-SELECTION-LIVE FAIL' "$LOG" 2>/dev/null; then rc=1; break; fi
         if grep -q 'DESKTOP-SELECTION-LIVE BLOCKED' "$LOG" 2>/dev/null; then rc=2; break; fi
         if ! kill -0 "$CURRENT_PID" >/dev/null 2>&1; then
-            wait "$CURRENT_PID" || rc=$?
-            rc="${rc:-1}"
+            if wait "$CURRENT_PID"; then rc=0; else rc=$?; fi
             break
         fi
         sleep 0.1

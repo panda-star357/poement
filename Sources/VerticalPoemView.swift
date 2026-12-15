@@ -613,6 +613,52 @@ final class VerticalPoemView: NSView, NSMenuDelegate {
 
     #if POEMENT_SELF_TESTS
     var testingBodyGlyphBoxes: [VerticalPoemLayout.GlyphBox] { currentLayout?.bodyGlyphBoxes ?? [] }
+    var testingTextColumnRects: [NSRect] { (currentLayout?.columns ?? []).map(\.rect) }
+    /// Glyph ink boxes for non-body columns (title and colophon) so UI tests
+    /// can prove top-right controls do not cover title/meta glyphs.
+    var testingNonBodyGlyphRects: [NSRect] {
+        guard let layout = currentLayout else { return [] }
+        let frameAttrs = [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary
+        var rects: [NSRect] = []
+        for col in layout.columns {
+            guard case .body = col.role else {
+                let path = CGPath(rect: col.rect, transform: nil)
+                let setter = CTFramesetterCreateWithAttributedString(col.attributed)
+                let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: col.attributed.length), path, frameAttrs)
+                let ctLines = CTFrameGetLines(frame) as? [CTLine] ?? []
+                var origins = [CGPoint](repeating: .zero, count: ctLines.count)
+                CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+                for (lineIdx, ctLine) in ctLines.enumerated() {
+                    for run in (CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []) {
+                        let count = CTRunGetGlyphCount(run)
+                        guard count > 0 else { continue }
+                        var glyphs = [CGGlyph](repeating: 0, count: count)
+                        var positions = [CGPoint](repeating: .zero, count: count)
+                        CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &glyphs)
+                        CTRunGetPositions(run, CFRange(location: 0, length: 0), &positions)
+                        let runAttrs = CTRunGetAttributes(run) as NSDictionary
+                        guard let runFontAny = runAttrs[kCTFontAttributeName as String] else { continue }
+                        let runFont = runFontAny as! CTFont
+                        for j in 0..<count {
+                            var glyph = glyphs[j]
+                            var bounds = CGRect.zero
+                            CTFontGetBoundingRectsForGlyphs(runFont, .horizontal, &glyph, &bounds, 1)
+                            bounds = bounds.standardized
+                            let rect = CGRect(
+                                x: col.rect.minX + origins[lineIdx].x + positions[j].x + bounds.minX,
+                                y: col.rect.minY + origins[lineIdx].y + positions[j].y + bounds.minY,
+                                width: max(2, bounds.width),
+                                height: max(2, bounds.height)
+                            )
+                            rects.append(rect)
+                        }
+                    }
+                }
+                continue
+            }
+        }
+        return rects
+    }
     var testingBodyText: String { currentLayout?.bodyText ?? "" }
     func testingGlyphCenter(forCharacterIndex index: Int) -> NSPoint? {
         guard let box = currentLayout?.bodyGlyphBoxes.first(where: { index >= $0.charIndex && index < $0.charIndex + $0.charLength }) else { return nil }

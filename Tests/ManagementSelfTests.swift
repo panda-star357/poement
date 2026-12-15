@@ -3692,8 +3692,9 @@ private func runPinControlTests(root: URL, settings: AppSettings) -> Int32? {
         guard let bundledDir = LibraryStore.bundledLibraryDirectory() else { return mgmtFail("pin-control: bundled library missing") }
         let bundledPath = bundledDir.appendingPathComponent("public-poems.json")
         let officialPoems = try LibraryStore.loadLibrary(from: bundledPath, origin: .publicLib)
-        guard let chunyuan = officialPoems.first(where: { $0.id == "cp-26d573765f9527e5c72b" }) else {
-            return mgmtFail("pin-control: official fixture poem missing")
+        guard let chunyuan = officialPoems.first(where: { $0.id == "cp-26d573765f9527e5c72b" }),
+              let flower = officialPoems.first(where: { $0.id == "foreign300-frost-13" }) else {
+            return mgmtFail("pin-control: official fixture poems missing")
         }
         let libDir = root.appendingPathComponent("pin-control-lib", isDirectory: true)
         try? fm.removeItem(at: libDir)
@@ -3718,6 +3719,8 @@ private func runPinControlTests(root: URL, settings: AppSettings) -> Int32? {
         live.balanceCategories = false
         live.balanceAuthors = false
         live.showHoverControls = true
+        live.autoWidth = false
+        live.width = 360
 
         // ---------- 1. Engine pin semantics (no second state; existing pinCurrentPoem/clearPin) ----------
         let engine = RotationEngine(settings: live, libraryDir: libDir, persistChanges: true)
@@ -3822,6 +3825,43 @@ private func runPinControlTests(root: URL, settings: AppSettings) -> Int32? {
             dw.render(poem: poem, isFavorite: false, canGoPrevious: true, warnings: warnings, settings: settings, isNewPoem: true, pinNote: pinNote)
             dw.contentView?.layoutSubtreeIfNeeded()
         }
+        func eyebrowDisplayedText() -> String {
+            (dw.testingEyebrowView.accessibilityValue() as? String) ?? ""
+        }
+        func rootRect(_ rect: NSRect, from view: NSView) -> NSRect {
+            guard let content = dw.contentView else { return rect }
+            return view.convert(rect, to: content)
+        }
+        func verticalPreciseGlyphRects() -> [NSRect] {
+            let vv = dw.testingVerticalPoemView
+            guard !vv.isHidden else { return [] }
+            var rects = vv.testingBodyGlyphBoxes.map { rootRect($0.rect, from: vv) }
+            rects.append(contentsOf: vv.testingNonBodyGlyphRects.map { rootRect($0, from: vv) })
+            return rects
+        }
+        func horizontalGlyphRects() -> [NSRect] {
+            let bv = dw.testingBodyView
+            guard !dw.isVerticalLayoutActive, !bv.isHidden else { return [] }
+            let raw = (bv.accessibilityValue() as? String) ?? ""
+            let ns = raw as NSString
+            let viewport = dw.testingScrollContainerFrame.insetBy(dx: -0.5, dy: -0.5)
+            var rects: [NSRect] = []
+            var i = 0
+            while i < ns.length {
+                let cluster = ns.rangeOfComposedCharacterSequence(at: i)
+                let text = ns.substring(with: cluster)
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let glyph = bv.testingGlyphRect(forCharacterIndex: cluster.location)?.integral {
+                    let inRoot = rootRect(glyph, from: bv)
+                    if inRoot.intersects(viewport) { rects.append(inRoot) }
+                }
+                i = NSMaxRange(cluster)
+            }
+            return rects
+        }
+        let stickyNote = localized("已固定（直到手动解除）")
+        let timedNote = localized("已固定（剩余约 %@ 分钟）", "30")
+
         renderCard(poem: liveChunyuan)
         let baseFrame = dw.frame
         let rootBounds = dw.testingRootContainerBounds
@@ -3830,25 +3870,41 @@ private func runPinControlTests(root: URL, settings: AppSettings) -> Int32? {
               mgmtAssert(dw.testingHoverButtons.count == 4 && dw.testingHoverButtons.allSatisfy(\.isHidden), "pin-control: other hover buttons visible without hover"),
               mgmtAssert(dw.testingPinButton.image != nil && dw.testingPinButton.image?.isTemplate == true, "pin-control: paperclip is not a template native symbol"),
               mgmtAssert(dw.testingPinButton.toolTip == localized("固定当前诗（直到手动解除）"), "pin-control: unpinned tooltip wrong: \(String(describing: dw.testingPinButton.toolTip))"),
+              mgmtAssert(dw.testingPinAccessibilityLabel == localized("固定当前诗（直到手动解除）"), "pin-control: unpinned accessibility label wrong: \(String(describing: dw.testingPinAccessibilityLabel))"),
               mgmtAssert(dw.testingPinCapsule.appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua && dw.testingPinCapsule.material == .hudWindow, "pin-control: pin capsule contrast style wrong"),
-              mgmtAssert(dw.testingPinCapsule.layer?.cornerCurve == .continuous, "pin-control: pin capsule not continuous corner") else { return 1 }
+              mgmtAssert(dw.testingPinCapsule.layer?.cornerCurve == .continuous, "pin-control: pin capsule not continuous corner"),
+              mgmtAssert(eyebrowDisplayedText().hasPrefix(localized("片刻 · 诗")) && !eyebrowDisplayedText().contains("已固定"), "pin-control: unpinned eyebrow wrong: \(eyebrowDisplayedText())") else { return 1 }
 
-        // Hover reveals paperclip + four existing buttons; no overlap.
+        // Hover reveals paperclip + four existing buttons on the same row; the
+        // paperclip shares the row's vertical center with a clear gap and margin.
         dw.testingShowHoverCapsule(true)
         let pinFrameHover = dw.testingPinCapsuleFrame
         let hoverFrame = dw.testingHoverCapsuleFrame
+        let hoverVisibleEyebrow = eyebrowDisplayedText()
         guard mgmtAssert(!dw.testingPinButtonHidden, "pin-control: paperclip not visible on hover"),
               mgmtAssert(!dw.testingHoverCapsule.isHidden && dw.testingHoverCapsule.alphaValue == 1, "pin-control: hover toolbar not visible on hover"),
               mgmtAssert(dw.testingHoverButtons.allSatisfy { !$0.isHidden }, "pin-control: existing hover buttons missing on hover"),
-              mgmtAssert(!hoverFrame.intersects(pinFrameHover), "pin-control: hover capsule overlaps paperclip") else { return 1 }
+              mgmtAssert(!hoverFrame.intersects(pinFrameHover), "pin-control: hover capsule overlaps paperclip"),
+              mgmtAssert(abs(pinFrameHover.midY - hoverFrame.midY) < 0.5, "pin-control: paperclip not aligned with hover row: pin=\(pinFrameHover) hover=\(hoverFrame)"),
+              mgmtAssert(abs(pinFrameHover.minX - (hoverFrame.maxX + 6)) < 0.5, "pin-control: paperclip gap wrong: pin=\(pinFrameHover) hover=\(hoverFrame)"),
+              mgmtAssert(abs(pinFrameHover.width - 24) < 0.5 && abs(pinFrameHover.height - 24) < 0.5, "pin-control: paperclip size wrong: \(pinFrameHover)"),
+              mgmtAssert(rootBounds.maxY - pinFrameHover.maxY >= 20, "pin-control: paperclip top margin too small: \(rootBounds.maxY - pinFrameHover.maxY)"),
+              mgmtAssert(abs((rootBounds.maxX - pinFrameHover.maxX) - 20) < 0.5, "pin-control: paperclip right margin wrong: \(rootBounds.maxX - pinFrameHover.maxX)"),
+              mgmtAssert(!pinFrameHover.intersects(dw.testingScrollContainerFrame), "pin-control: paperclip overlaps body viewport on hover"),
+              mgmtAssert(!pinFrameHover.intersects(dw.testingSealBadgeFrame), "pin-control: paperclip overlaps seal on hover"),
+              mgmtAssert(!pinFrameHover.intersects(dw.testingEyebrowView.frame), "pin-control: paperclip overlaps eyebrow frame on hover"),
+              mgmtAssert(!hoverFrame.intersects(dw.testingEyebrowView.frame), "pin-control: hover capsule overlaps eyebrow frame"),
+              mgmtAssert(dw.frame == baseFrame, "pin-control: hover changed card frame") else { return 1 }
 
         // Real button action pins via closure; still hovering shows all tools.
         dw.testingPinButton.performClick(nil)
         guard mgmtAssert(toggleCalls == 1 && stubPinned, "pin-control: paperclip click did not toggle state"),
               mgmtAssert(!dw.testingPinButtonHidden && !dw.testingHoverCapsule.isHidden, "pin-control: pinned hover state wrong"),
-              mgmtAssert(dw.testingPinButton.toolTip == localized("解除固定"), "pin-control: pinned tooltip wrong: \(String(describing: dw.testingPinButton.toolTip))") else { return 1 }
+              mgmtAssert(dw.testingPinCapsuleFrame == pinFrameHover, "pin-control: pinned hover moved paperclip"),
+              mgmtAssert(dw.testingPinButton.toolTip == localized("解除固定"), "pin-control: pinned tooltip without status wrong: \(String(describing: dw.testingPinButton.toolTip))"),
+              mgmtAssert(dw.testingPinAccessibilityLabel == localized("解除固定"), "pin-control: pinned accessibility label wrong: \(String(describing: dw.testingPinAccessibilityLabel))") else { return 1 }
 
-        // Mouse leaves: only subtle paperclip remains, other buttons hidden, same position, inside top padding.
+        // Mouse leaves: only subtle paperclip remains, other buttons hidden, identical frame.
         dw.testingShowHoverCapsule(false)
         let pinFrameCompact = dw.testingPinCapsuleFrame
         guard mgmtAssert(!dw.testingPinButtonHidden && !dw.testingPinCapsule.isHidden, "pin-control: pinned paperclip not always visible"),
@@ -3856,10 +3912,11 @@ private func runPinControlTests(root: URL, settings: AppSettings) -> Int32? {
               mgmtAssert(dw.testingHoverButtons.allSatisfy(\.isHidden), "pin-control: other buttons remain visible when pinned and idle"),
               mgmtAssert(dw.testingPinCapsule.alphaValue > 0.5 && dw.testingPinCapsule.alphaValue < 1.0, "pin-control: idle pinned paperclip not subtle: \(dw.testingPinCapsule.alphaValue)"),
               mgmtAssert(pinFrameCompact == pinFrameHover, "pin-control: paperclip moved between hover and compact states: \(pinFrameHover) vs \(pinFrameCompact)"),
-              mgmtAssert(pinFrameCompact.maxY <= rootBounds.maxY + 0.5 && pinFrameCompact.minY >= rootBounds.maxY - 24 - 0.5, "pin-control: paperclip outside top padding band: \(pinFrameCompact) root=\(rootBounds)"),
+              mgmtAssert(rootBounds.maxY - pinFrameCompact.maxY >= 20, "pin-control: compact paperclip top margin too small: \(rootBounds.maxY - pinFrameCompact.maxY)"),
               mgmtAssert(!pinFrameCompact.intersects(dw.testingScrollContainerFrame), "pin-control: paperclip overlaps body viewport"),
               mgmtAssert(!pinFrameCompact.intersects(dw.testingSealBadgeFrame), "pin-control: paperclip overlaps seal"),
               mgmtAssert(!pinFrameCompact.intersects(dw.testingEyebrowView.frame), "pin-control: paperclip overlaps eyebrow/header row"),
+              mgmtAssert(dw.contentView?.hitTest(NSPoint(x: pinFrameCompact.midX, y: pinFrameCompact.midY)) === dw.testingPinButton, "pin-control: paperclip hit target not clickable"),
               mgmtAssert(dw.frame == baseFrame, "pin-control: pinning changed card frame: \(baseFrame) -> \(dw.frame)") else { return 1 }
 
         // Direct click on always-visible pinned paperclip unpins while position locked.
@@ -3870,14 +3927,47 @@ private func runPinControlTests(root: URL, settings: AppSettings) -> Int32? {
               mgmtAssert(dw.testingHoverCapsule.isHidden, "pin-control: hover toolbar visible after unpin without hover"),
               mgmtAssert(dw.frame == baseFrame, "pin-control: unpinning changed card frame") else { return 1 }
 
-        // Hover pinned -> all controls visible again; exit hides others.
+        // Pinned render (as the real engine callback does): detailed tooltip,
+        // clean eyebrow truncation, stable frame and full hover alignment.
         stubPinned = true
-        renderCard(poem: liveChunyuan, pinNote: localized("已固定（直到手动解除）"))
-        guard mgmtAssert(!dw.testingPinButtonHidden && dw.testingHoverCapsule.isHidden, "pin-control: pinned compact after render wrong") else { return 1 }
+        renderCard(poem: liveChunyuan, pinNote: stickyNote)
+        let pinnedCompactAfterRender = dw.testingPinCapsuleFrame
+        let pinnedEyebrow = eyebrowDisplayedText()
+        let eyebrowFrameAfterRender = dw.testingEyebrowView.frame
+        guard mgmtAssert(!dw.testingPinButtonHidden && dw.testingHoverCapsule.isHidden, "pin-control: pinned compact after render wrong"),
+              mgmtAssert(dw.testingPinCapsule.alphaValue > 0.5 && dw.testingPinCapsule.alphaValue < 1.0, "pin-control: pinned compact alpha wrong after render"),
+              mgmtAssert(pinnedCompactAfterRender == pinFrameHover, "pin-control: pinned compact moved after render"),
+              mgmtAssert(dw.testingPinButton.toolTip == "\(localized("解除固定")) · \(stickyNote)", "pin-control: pinned detailed tooltip wrong: \(String(describing: dw.testingPinButton.toolTip))"),
+              mgmtAssert(dw.testingPinAccessibilityLabel == localized("解除固定"), "pin-control: pinned accessibility label should stay concise"),
+              mgmtAssert(pinnedEyebrow.hasPrefix(localized("片刻 · 诗")) && pinnedEyebrow.contains("已固定"), "pin-control: horizontal pinned eyebrow missing status: \(pinnedEyebrow)"),
+              mgmtAssert(pinnedEyebrow.hasSuffix("…") && !pinnedEyebrow.hasSuffix("）") && pinnedEyebrow.count > localized("片刻 · 诗").count + 4, "pin-control: horizontal pin note not gracefully truncated: \(pinnedEyebrow)"),
+              mgmtAssert(!pinnedEyebrow.contains("· ）"), "pin-control: dangling bracket remained in eyebrow: \(pinnedEyebrow)"),
+              mgmtAssert(eyebrowFrameAfterRender.maxX <= hoverFrame.minX - 4, "pin-control: eyebrow runs under hover row: eyebrow=\(eyebrowFrameAfterRender) hover=\(hoverFrame)"),
+              mgmtAssert(!eyebrowFrameAfterRender.intersects(pinFrameHover), "pin-control: eyebrow frame overlaps paperclip"),
+              mgmtAssert(dw.frame == baseFrame, "pin-control: pinned status render changed card frame") else { return 1 }
         dw.testingShowHoverCapsule(true)
-        guard mgmtAssert(!dw.testingHoverCapsule.isHidden && dw.testingHoverButtons.allSatisfy { !$0.isHidden } && dw.testingPinCapsule.alphaValue == 1, "pin-control: hovering pinned card did not reveal all tools") else { return 1 }
+        guard mgmtAssert(!dw.testingHoverCapsule.isHidden && dw.testingHoverButtons.allSatisfy { !$0.isHidden } && dw.testingPinCapsule.alphaValue == 1, "pin-control: hovering pinned card did not reveal all tools"),
+              mgmtAssert(dw.testingPinCapsuleFrame == pinnedCompactAfterRender, "pin-control: paperclip jumped on pinned hover"),
+              mgmtAssert(abs(dw.testingPinCapsuleFrame.midY - dw.testingHoverCapsuleFrame.midY) < 0.5, "pin-control: pinned hover row misaligned"),
+              mgmtAssert(eyebrowDisplayedText() == pinnedEyebrow, "pin-control: eyebrow changed between compact and hover"),
+              mgmtAssert(dw.testingPinButton.toolTip == "\(localized("解除固定")) · \(stickyNote)", "pin-control: pinned hover tooltip lost detail") else { return 1 }
         dw.testingShowHoverCapsule(false)
-        guard mgmtAssert(dw.testingHoverButtons.allSatisfy(\.isHidden) && !dw.testingPinButtonHidden, "pin-control: pinned hover did not collapse back to paperclip") else { return 1 }
+        guard mgmtAssert(dw.testingHoverButtons.allSatisfy(\.isHidden) && !dw.testingPinButtonHidden && dw.testingPinCapsuleFrame == pinnedCompactAfterRender, "pin-control: pinned hover did not collapse back cleanly") else { return 1 }
+
+        // Detailed expiry time is available in the tooltip while the visible
+        // eyebrow stays clean on both wide and narrow cards.
+        renderCard(poem: liveChunyuan, pinNote: timedNote)
+        guard mgmtAssert(dw.testingPinButton.toolTip == "\(localized("解除固定")) · \(timedNote)", "pin-control: timed tooltip missing remaining time: \(String(describing: dw.testingPinButton.toolTip))"),
+              mgmtAssert(eyebrowDisplayedText().hasSuffix("…") && !eyebrowDisplayedText().hasSuffix("）"), "pin-control: timed eyebrow truncation wrong: \(eyebrowDisplayedText())") else { return 1 }
+        var wideSettings = live
+        wideSettings.visualTheme = .warmPaper
+        wideSettings.classicalLayoutMode = .left
+        wideSettings.minimalMode = false
+        wideSettings.autoWidth = false
+        wideSettings.width = 600
+        renderCard(poem: liveChunyuan, pinNote: stickyNote, settings: wideSettings)
+        guard mgmtAssert(eyebrowDisplayedText() == "\(localized("片刻 · 诗"))  ·  \(stickyNote)", "pin-control: wide card did not show full pin note: \(eyebrowDisplayedText())"),
+              mgmtAssert(dw.testingPinButton.toolTip == "\(localized("解除固定")) · \(stickyNote)", "pin-control: wide tooltip wrong") else { return 1 }
 
         // Old excerpt, empty/no poem and recovery hint must never show or pin the underlying poem.
         let excerpt = PoemExcerpt(
@@ -3902,12 +3992,15 @@ private func runPinControlTests(root: URL, settings: AppSettings) -> Int32? {
         dw.testingPinButton.performClick(nil)
         guard mgmtAssert(toggleCalls == togglesBeforeGated, "pin-control: no-poem/recovery hint click toggled pin") else { return 1 }
 
-        // Layout variants: horizontal/vertical, dark/light, minimal, transparent keep paperclip inside top padding without overlap.
+        // Layout variants: horizontal/vertical, dark/light, minimal, transparent:
+        // aligned hover row, reasonable margins, stable click target, clean
+        // eyebrow (hidden or gracefully truncated secondary pin note).
         dw.testingShowHoverCapsule(false)
         let variants: [(String, VisualTheme, ClassicalLayoutMode, Bool)] = [
             ("horizontal-dark", .nightInk, .left, false),
             ("horizontal-light", .warmPaper, .left, false),
             ("vertical-dark", .nightInk, .vertical, false),
+            ("vertical-light", .celadon, .vertical, false),
             ("vertical-minimal-light", .celadon, .vertical, true),
             ("horizontal-minimal-dark", .nightInk, .left, true),
             ("transparent-minimal", .transparent, .left, true)
@@ -3923,19 +4016,88 @@ private func runPinControlTests(root: URL, settings: AppSettings) -> Int32? {
             renderCard(poem: liveChunyuan, settings: vs)
             let unpinnedFrame = dw.frame
             stubPinned = true
-            renderCard(poem: liveChunyuan, pinNote: localized("已固定（直到手动解除）"), settings: vs)
+            renderCard(poem: liveChunyuan, pinNote: stickyNote, settings: vs)
             let pad: CGFloat = variant.1 == .transparent ? 16 : 24
             let bounds = dw.testingRootContainerBounds
             let pf = dw.testingPinCapsuleFrame
-            let verticalFrame = variant.2 == .vertical ? (dw.testingVerticalViewFrame ?? .zero) : dw.testingScrollContainerFrame
+            let expectedRightGap = max(10, pad - 4)
+            let eyebrowText = eyebrowDisplayedText()
+            let isMinimal = variant.3
+            let isVertical = variant.2 == .vertical
+            let expectedTopGap: CGFloat = isMinimal ? 14 : (pad - 2)
+            let glyphRects = verticalPreciseGlyphRects() + horizontalGlyphRects()
             guard mgmtAssert(!dw.testingPinButtonHidden && dw.testingHoverCapsule.isHidden && dw.testingHoverButtons.allSatisfy(\.isHidden), "pin-control: \(variant.0) compact pin visibility wrong"),
-                  mgmtAssert(pf.maxY <= bounds.maxY + 0.5 && pf.minY >= bounds.maxY - pad - 0.5, "pin-control: \(variant.0) paperclip outside top padding: \(pf) bounds=\(bounds) pad=\(pad)"),
-                  mgmtAssert(!pf.intersects(verticalFrame), "pin-control: \(variant.0) paperclip overlaps content frame \(verticalFrame)"),
+                  mgmtAssert(dw.testingPinCapsule.alphaValue > 0.5 && dw.testingPinCapsule.alphaValue < 1.0, "pin-control: \(variant.0) compact pin not subtle"),
+                  mgmtAssert(abs((bounds.maxY - pf.maxY) - expectedTopGap) < 0.6, "pin-control: \(variant.0) pin top margin wrong: \(bounds.maxY - pf.maxY) expected=\(expectedTopGap)"),
+                  mgmtAssert(abs((bounds.maxX - pf.maxX) - expectedRightGap) < 0.6, "pin-control: \(variant.0) pin right margin wrong: \(bounds.maxX - pf.maxX)"),
                   mgmtAssert(!pf.intersects(dw.testingSealBadgeFrame), "pin-control: \(variant.0) paperclip overlaps seal \(dw.testingSealBadgeFrame)"),
+                  mgmtAssert(glyphRects.allSatisfy { !pf.intersects($0) }, "pin-control: \(variant.0) compact paperclip overlaps text glyphs: pin=\(pf) bounds=\(bounds) offending=\(glyphRects.filter { pf.intersects($0) }.prefix(3))"),
+                  mgmtAssert(dw.testingPinButton.toolTip == "\(localized("解除固定")) · \(stickyNote)", "pin-control: \(variant.0) compact tooltip wrong: \(String(describing: dw.testingPinButton.toolTip))"),
                   mgmtAssert(dw.frame == unpinnedFrame, "pin-control: \(variant.0) card size changed when pinned: \(unpinnedFrame) -> \(dw.frame)") else { return 1 }
+            if isMinimal {
+                guard mgmtAssert(dw.testingEyebrowView.isHidden && eyebrowText == "\(localized("片刻 · 诗"))", "pin-control: \(variant.0) minimal eyebrow should stay hidden/base: \(eyebrowText)") else { return 1 }
+            } else if isVertical {
+                guard mgmtAssert(eyebrowText == localized("片刻 · 诗"), "pin-control: \(variant.0) narrow vertical pin hint not hidden cleanly: \(eyebrowText)"),
+                      mgmtAssert(dw.testingEyebrowView.frame.maxX <= dw.testingHoverCapsuleFrame.maxX, "pin-control: \(variant.0) eyebrow frame too wide") else { return 1 }
+            } else {
+                guard mgmtAssert(eyebrowText.hasPrefix(localized("片刻 · 诗")) && eyebrowText.contains("已固定"), "pin-control: \(variant.0) pin note missing: \(eyebrowText)"),
+                      mgmtAssert(eyebrowText.hasSuffix("…") && !eyebrowText.hasSuffix("）") && !eyebrowText.contains("· ）"), "pin-control: \(variant.0) pin note truncation ugly: \(eyebrowText)"),
+                      mgmtAssert(eyebrowText.count > localized("片刻 · 诗").count + 4, "pin-control: \(variant.0) pin note collapsed to symbol: \(eyebrowText)") else { return 1 }
+            }
+            if !isMinimal {
+                guard mgmtAssert(!dw.testingEyebrowView.frame.intersects(pf), "pin-control: \(variant.0) compact eyebrow overlaps paperclip") else { return 1 }
+            }
+            // Hovering: same row, pin frame stable, no glyph/title overlap.
+            dw.testingShowHoverCapsule(true)
+            let hf = dw.testingHoverCapsuleFrame
+            let visibleGlyphRects = verticalPreciseGlyphRects() + horizontalGlyphRects()
+            guard mgmtAssert(!dw.testingHoverCapsule.isHidden && dw.testingHoverButtons.allSatisfy { !$0.isHidden }, "pin-control: \(variant.0) hover tools missing"),
+                  mgmtAssert(dw.testingPinCapsuleFrame == pf, "pin-control: \(variant.0) paperclip moved on hover: \(pf) -> \(dw.testingPinCapsuleFrame)"),
+                  mgmtAssert(abs(pf.midY - hf.midY) < 0.5, "pin-control: \(variant.0) pin/hover not same row: \(pf) vs \(hf)"),
+                  mgmtAssert(abs(pf.minX - (hf.maxX + 6)) < 0.5, "pin-control: \(variant.0) pin/hover gap wrong: \(pf) vs \(hf)"),
+                  mgmtAssert(!hf.intersects(pf), "pin-control: \(variant.0) hover capsule overlaps pin"),
+                  mgmtAssert(visibleGlyphRects.allSatisfy { !pf.intersects($0) }, "pin-control: \(variant.0) hover pin overlaps glyphs"),
+                  mgmtAssert(!dw.testingEyebrowView.isHidden ? !hf.intersects(dw.testingEyebrowView.frame) : true, "pin-control: \(variant.0) hover capsule overlaps eyebrow frame"),
+                  mgmtAssert(dw.testingPinButton.toolTip == "\(localized("解除固定")) · \(stickyNote)", "pin-control: \(variant.0) hover tooltip wrong") else { return 1 }
+            dw.testingShowHoverCapsule(false)
         }
+
+        // Long poem (《采花》): same geometry/hygiene and unchanged card size.
+        var longSettings = live
+        longSettings.visualTheme = .nightInk
+        longSettings.classicalLayoutMode = .left
+        longSettings.minimalMode = false
+        longSettings.autoWidth = false
+        longSettings.width = 360
+        stubPinned = false
+        renderCard(poem: flower, settings: longSettings)
+        let longUnpinnedFrame = dw.frame
+        let longUnpinnedEyebrow = eyebrowDisplayedText()
+        stubPinned = true
+        renderCard(poem: flower, pinNote: stickyNote, settings: longSettings)
+        let longPin = dw.testingPinCapsuleFrame
+        let longEyebrow = eyebrowDisplayedText()
+        guard mgmtAssert(longUnpinnedFrame.size.height > 500, "pin-control: long fixture card unexpectedly short: \(longUnpinnedFrame)"),
+              mgmtAssert(eyebrowDisplayedText().contains("已固定") && longEyebrow.hasSuffix("…") && !longEyebrow.hasSuffix("）"), "pin-control: long card pin note truncation ugly: \(longEyebrow)"),
+              longUnpinnedEyebrow == localized("片刻 · 诗") || (!longUnpinnedEyebrow.contains("已固定")) else { return 1 }
+        var longNote = longSettings
+        longNote.classicalLayoutMode = .left
+        stubPinned = true
+        dw.testingShowHoverCapsule(true)
+        let longHover = dw.testingHoverCapsuleFrame
+        guard mgmtAssert(dw.frame == longUnpinnedFrame, "pin-control: long poem card size changed when pinned: \(longUnpinnedFrame) -> \(dw.frame)"),
+              mgmtAssert(abs(longPin.midY - longHover.midY) < 0.5 && abs(longPin.minX - (longHover.maxX + 6)) < 0.5, "pin-control: long poem pin/hover row misaligned: pin=\(longPin) hover=\(longHover)"),
+              mgmtAssert(!longPin.intersects(dw.testingScrollContainerFrame), "pin-control: long poem paperclip overlaps body viewport"),
+              mgmtAssert(!longPin.intersects(dw.testingHeaderView.frame), "pin-control: long poem paperclip overlaps title/author header"),
+              mgmtAssert(!longPin.intersects(dw.testingEyebrowView.frame), "pin-control: long poem paperclip overlaps eyebrow"),
+              mgmtAssert(!longPin.intersects(dw.testingSealBadgeFrame), "pin-control: long poem paperclip overlaps seal"),
+              mgmtAssert(dw.testingPinButton.toolTip == "\(localized("解除固定")) · \(stickyNote)", "pin-control: long poem tooltip wrong"),
+              mgmtAssert((dw.testingBodyView.accessibilityValue() as? String)?.contains("I LEFT you in the morning") == true, "pin-control: long fixture body missing") else { return 1 }
+        dw.testingShowHoverCapsule(false)
+        stubPinned = false
+        renderCard(poem: liveChunyuan)
         dw.close()
-        print("PIN-CONTROL-TEST PASS manual=toggle/persist/restart/auto-stable/unpin-resume/manual-next/timed/today/expiry/paused-preserved layout=horizontal/vertical/dark/light/minimal/transparent gating=excerpt/no-poem/hint")
+        print("PIN-CONTROL-TEST PASS manual=toggle/persist/restart/auto-stable/unpin-resume/manual-next/timed/today/expiry/paused-preserved layout=horizontal/vertical/long/dark/light/minimal/transparent align=same-row/stable-tooltip=detail/eyebrow=truncate-or-hide gating=excerpt/no-poem/hint")
         return nil
     } catch {
         return mgmtFail("pin-control test error: \(error.localizedDescription)")

@@ -1236,18 +1236,73 @@ func runDesktopPinLive(outputDir: String) -> Int32 {
         let status = menu.items.first(where: { $0.title.contains(localized("已固定")) || $0.title == localized("今日已固定") })?.title
         return (hasUnpin, status)
     }
+    func eyebrowText() -> String {
+        (window.testingEyebrowView.accessibilityValue() as? String) ?? ""
+    }
+    func verifyPinnedEyebrow(_ label: String) {
+        let text = eyebrowText()
+        if engine.settings.minimalMode {
+            guard window.testingEyebrowView.isHidden else { fail("\(label) minimal eyebrow should stay hidden") }
+            return
+        }
+        if !vertical.isHidden {
+            guard text == localized("片刻 · 诗") else {
+                fail("\(label) narrow vertical eyebrow should hide secondary pin hint cleanly, got \(text.debugDescription)")
+            }
+            return
+        }
+        guard text.hasPrefix(localized("片刻 · 诗")), text.contains("已固定"), text.hasSuffix("…"),
+              !text.hasSuffix("）"), !text.contains("· ）"), text.count > localized("片刻 · 诗").count + 4 else {
+            fail("\(label) horizontal eyebrow pin hint not gracefully truncated: \(text.debugDescription)")
+        }
+    }
+    func glyphRectsInRoot() -> [NSRect] {
+        var rects: [NSRect] = []
+        guard let content = window.contentView else { return rects }
+        if !vertical.isHidden {
+            rects.append(contentsOf: vertical.testingBodyGlyphBoxes.map { vertical.convert($0.rect, to: content) })
+            rects.append(contentsOf: vertical.testingNonBodyGlyphRects.map { vertical.convert($0, to: content) })
+        } else if !body.isHidden {
+            let raw = (body.accessibilityValue() as? String) ?? ""
+            let ns = raw as NSString
+            let viewport = window.testingScrollContainerFrame.insetBy(dx: -0.5, dy: -0.5)
+            var i = 0
+            while i < ns.length {
+                let cluster = ns.rangeOfComposedCharacterSequence(at: i)
+                let text = ns.substring(with: cluster)
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let glyph = body.testingGlyphRect(forCharacterIndex: cluster.location)?.integral {
+                    let inRoot = body.convert(glyph, to: content)
+                    if inRoot.intersects(viewport) { rects.append(inRoot) }
+                }
+                i = NSMaxRange(cluster)
+            }
+        }
+        return rects
+    }
     func verifyGeometry(_ label: String) {
         let root = window.testingRootContainerBounds
         let pf = window.testingPinCapsuleFrame
         let pad: CGFloat = engine.settings.visualTheme == .transparent ? 16 : 24
-        guard pf.maxY <= root.maxY + 0.5, pf.minY >= root.maxY - pad - 0.5 else {
-            fail("\(label) paperclip outside top padding: pin=\(pf) root=\(root) pad=\(pad)")
+        let rightGap = max(10, pad - 4)
+        guard abs(pf.width - 24) < 0.5, abs(pf.height - 24) < 0.5 else {
+            fail("\(label) paperclip size wrong: \(pf)")
         }
-        if !body.isHidden, pf.intersects(window.testingScrollContainerFrame) {
-            fail("\(label) paperclip overlaps body viewport: pin=\(pf) scroll=\(window.testingScrollContainerFrame)")
+        guard root.maxY - pf.maxY >= 10, abs((root.maxX - pf.maxX) - rightGap) < 0.7 else {
+            fail("\(label) paperclip margins wrong: top=\(root.maxY - pf.maxY) right=\(root.maxX - pf.maxX) expectedRight=\(rightGap)")
         }
-        if let vf = window.testingVerticalViewFrame, !vertical.isHidden, pf.intersects(vf) {
-            fail("\(label) paperclip overlaps vertical layout: pin=\(pf) vertical=\(vf)")
+        if !window.testingHoverCapsule.isHidden {
+            let hf = window.testingHoverCapsuleFrame
+            guard abs(pf.midY - hf.midY) < 0.5 else {
+                fail("\(label) paperclip not on hover row: pin=\(pf) hover=\(hf)")
+            }
+            guard abs(pf.minX - (hf.maxX + 6)) < 0.5 else {
+                fail("\(label) paperclip/hover gap wrong: pin=\(pf) hover=\(hf)")
+            }
+            guard !pf.intersects(hf) else { fail("\(label) paperclip overlaps hover capsule") }
+            if !window.testingEyebrowView.isHidden, hf.intersects(window.testingEyebrowView.frame) {
+                fail("\(label) hover capsule overlaps eyebrow frame: hover=\(hf) eyebrow=\(window.testingEyebrowView.frame) text=\(eyebrowText().debugDescription)")
+            }
         }
         if pf.intersects(window.testingSealBadgeFrame) {
             fail("\(label) paperclip overlaps seal: pin=\(pf) seal=\(window.testingSealBadgeFrame)")
@@ -1255,8 +1310,18 @@ func runDesktopPinLive(outputDir: String) -> Int32 {
         if !window.testingEyebrowView.isHidden, pf.intersects(window.testingEyebrowView.frame) {
             fail("\(label) paperclip overlaps eyebrow: pin=\(pf) eyebrow=\(window.testingEyebrowView.frame)")
         }
-        if !window.testingHoverCapsule.isHidden, pf.intersects(window.testingHoverCapsuleFrame) {
-            fail("\(label) paperclip overlaps hover capsule")
+        if !window.testingHeaderView.isHidden, pf.intersects(window.testingHeaderView.frame) {
+            fail("\(label) paperclip overlaps title/header: pin=\(pf) header=\(window.testingHeaderView.frame)")
+        }
+        let glyphs = glyphRectsInRoot()
+        if let hit = glyphs.first(where: { pf.intersects($0) }) {
+            fail("\(label) paperclip overlaps text glyph: pin=\(pf) glyph=\(hit)")
+        }
+        if !window.testingHoverCapsule.isHidden {
+            let hf = window.testingHoverCapsuleFrame
+            if let hit = glyphs.first(where: { hf.intersects($0) }) {
+                fail("\(label) hover capsule overlaps text glyph: hover=\(hf) glyph=\(hit)")
+            }
         }
     }
     func verifyCompactPinned(_ label: String, expectAlphaSubtle: Bool = true) {
@@ -1269,8 +1334,13 @@ func runDesktopPinLive(outputDir: String) -> Int32 {
         guard !expectAlphaSubtle || (pinCapsule.alphaValue > 0.5 && pinCapsule.alphaValue < 1.0) else {
             fail("\(label) compact paperclip alpha not subtle: \(pinCapsule.alphaValue)")
         }
-        guard pinButton.toolTip == localized("解除固定") else {
-            fail("\(label) pinned tooltip wrong: \(String(describing: pinButton.toolTip))")
+        let status = engine.pinStatusText ?? ""
+        let expectedTip = status.isEmpty ? localized("解除固定") : "\(localized("解除固定")) · \(status)"
+        guard pinButton.toolTip == expectedTip else {
+            fail("\(label) pinned detailed tooltip wrong: got=\(String(describing: pinButton.toolTip)) expected=\(expectedTip)")
+        }
+        guard window.testingPinAccessibilityLabel == localized("解除固定") else {
+            fail("\(label) pinned accessibility label wrong: \(String(describing: window.testingPinAccessibilityLabel))")
         }
     }
 
@@ -1342,13 +1412,22 @@ func runDesktopPinLive(outputDir: String) -> Int32 {
             guard menuPinned.hasUnpin, menuPinned.status?.contains("已固定") == true else {
                 fail("menu did not synchronize pinned/unpin state: \(menuPinned)")
             }
-            guard pinButton.toolTip == localized("解除固定") else { fail("pinned tooltip wrong: \(String(describing: pinButton.toolTip))") }
+            let pinnedStatus = engine.pinStatusText ?? ""
+            let expectedPinnedTip = "\(localized("解除固定")) · \(pinnedStatus)"
+            guard pinButton.toolTip == expectedPinnedTip else {
+                fail("pinned detailed tooltip wrong: got=\(String(describing: pinButton.toolTip)) expected=\(expectedPinnedTip)")
+            }
+            guard window.testingPinAccessibilityLabel == localized("解除固定") else {
+                fail("pinned accessibility label wrong: \(String(describing: window.testingPinAccessibilityLabel))")
+            }
+            verifyPinnedEyebrow("pinned-hover")
             verifyGeometry("pinned-hover")
             capture("\(scenario)-2-pinned-hover.png")
             log("PINNED scenario=\(scenario) key=\(initialKey ?? "nil") menuStatus=\(menuPinned.status ?? "nil") pausedSetting=\(engine.settings.paused) timer=\(String(describing: engine.nextScheduledFireDate))")
             // Leave card: only subtle paperclip remains, others stay hidden, no movement.
             leaveCard()
             verifyCompactPinned("after-hover-exit")
+            verifyPinnedEyebrow("pinned-compact")
             guard window.testingPinCapsuleFrame == pinFrameBefore else {
                 fail("paperclip moved between hover and compact state: \(pinFrameBefore) -> \(window.testingPinCapsuleFrame)")
             }
@@ -1360,25 +1439,44 @@ func runDesktopPinLive(outputDir: String) -> Int32 {
             // header drag does not move the card.
             hoverCard()
             let wordPoint: NSPoint
+            let targetWord: String
             if !vertical.isHidden {
-                guard vertical.testingBodyText.contains("黄莺"),
-                      let p = liveGlyphCenter(body: nil, vertical: vertical, window: window, charIndex: 2) else {
+                let vt = vertical.testingBodyText as NSString
+                let wordRange = vt.range(of: "黄莺")
+                guard wordRange.location != NSNotFound,
+                      let p = liveGlyphCenter(body: nil, vertical: vertical, window: window, charIndex: wordRange.location) else {
                     fail("vertical pinned selection coordinates missing")
                 }
+                targetWord = "黄莺"
                 wordPoint = p
             } else {
                 let raw = (body.accessibilityValue() as? String) ?? ""
-                guard raw.contains("黄莺"),
-                      let p = liveGlyphCenter(body: body, vertical: nil, window: window, charIndex: 2) else {
-                    fail("horizontal pinned selection coordinates missing")
+                let ns = raw as NSString
+                if raw.contains("黄莺") {
+                    let wordRange = ns.range(of: "黄莺")
+                    guard wordRange.location != NSNotFound,
+                          let p = liveGlyphCenter(body: body, vertical: nil, window: window, charIndex: wordRange.location) else {
+                        fail("horizontal pinned selection coordinates missing")
+                    }
+                    targetWord = "黄莺"
+                    wordPoint = p
+                } else if raw.contains("morning") {
+                    let wordRange = ns.range(of: "morning")
+                    guard wordRange.location != NSNotFound,
+                          let p = liveGlyphCenter(body: body, vertical: nil, window: window, charIndex: wordRange.location + 3) else {
+                        fail("long pinned selection coordinates missing")
+                    }
+                    targetWord = "morning"
+                    wordPoint = p
+                } else {
+                    fail("pinned selection fixture text unexpected: \(raw.prefix(60).debugDescription)")
                 }
-                wordPoint = p
             }
             liveMultiClick(at: wordPoint, count: 2)
             uiPump(0.35)
             let selectedWord = vertical.isHidden ? body.selectedText : vertical.selectedText
-            guard selectedWord == "黄莺" else {
-                fail("text selection regressed while pinned: selected=\(selectedWord.debugDescription)")
+            guard selectedWord == targetWord else {
+                fail("text selection regressed while pinned: selected=\(selectedWord.debugDescription) expected=\(targetWord.debugDescription)")
             }
             let selRects = vertical.isHidden ? body.testingSelectionRects() : vertical.selectionRects()
             let selView: NSView = vertical.isHidden ? body : vertical
@@ -1415,9 +1513,32 @@ func runDesktopPinLive(outputDir: String) -> Int32 {
                 fail("auto wake changed pinned poem or timer")
             }
             log("AUTO-STABLE scenario=\(scenario) key=\(engine.currentPoem?.key ?? "nil") timer=nil")
-            // Real click on compact paperclip unpins (hover expansion keeps button at same point).
+            // Approach from outside the card directly to the compact pinned
+            // paperclip: the hover toolbar expands leftward, the paperclip
+            // frame stays fixed and remains the hit target, and the click unpins.
+            let outsideBeforeApproach = NSEvent.mouseLocation
+            guard !window.frame.contains(outsideBeforeApproach) else {
+                fail("pointer was not outside card before pinned approach: \(outsideBeforeApproach) frame=\(window.frame)")
+            }
             let pinPointBeforeUnpin = pinPoint()
-            realClick(pinPointBeforeUnpin)
+            let pinFrameBeforeApproach = window.testingPinCapsuleFrame
+            movePointer(to: pinPointBeforeUnpin, steps: 10)
+            uiPump(0.35)
+            guard window.testingPinCapsuleFrame == pinFrameBeforeApproach else {
+                fail("paperclip jumped while pointer approached: \(pinFrameBeforeApproach) -> \(window.testingPinCapsuleFrame)")
+            }
+            guard !window.testingHoverCapsule.isHidden, window.testingHoverButtons.allSatisfy({ !$0.isHidden }) else {
+                fail("hover toolbar did not expand while approaching pinned paperclip")
+            }
+            guard window.contentView?.hitTest(NSPoint(x: pinFrameBeforeApproach.midX, y: pinFrameBeforeApproach.midY)) === pinButton else {
+                fail("pinned paperclip is not the hit target after approach")
+            }
+            verifyGeometry("pinned-approach")
+            capture("\(scenario)-3c-pinned-approach.png")
+            log("PIN-APPROACH scenario=\(scenario) outsideBefore=true frameStable=true hitTarget=paperclip")
+            livePostMouse(.leftMouseDown, pinPointBeforeUnpin)
+            livePostMouse(.leftMouseUp, pinPointBeforeUnpin)
+            uiPump(0.35)
             leaveCard()
             guard !engine.isPinnedActive, engine.pinStatusText == nil, !engine.settings.paused, engine.isEffectivelyPaused == false,
                   let resumed = engine.nextScheduledFireDate,
@@ -1426,6 +1547,12 @@ func runDesktopPinLive(outputDir: String) -> Int32 {
             }
             guard window.testingPinButtonHidden, window.testingHoverCapsule.isHidden, window.testingHoverButtons.allSatisfy(\.isHidden) else {
                 fail("paperclip/toolbar visible after unpin without hover")
+            }
+            guard eyebrowText() == localized("片刻 · 诗") else {
+                fail("eyebrow still shows pin hint after unpin: \(eyebrowText().debugDescription)")
+            }
+            guard pinButton.toolTip == localized("固定当前诗（直到手动解除）") else {
+                fail("tooltip after unpin wrong: \(String(describing: pinButton.toolTip))")
             }
             let menuUnpinned = menuPinState()
             guard !menuUnpinned.hasUnpin, menuUnpinned.status == nil else { fail("menu did not clear pinned state: \(menuUnpinned)") }
@@ -1451,7 +1578,7 @@ func runDesktopPinLive(outputDir: String) -> Int32 {
             guard window.testingPinButtonHidden, window.testingHoverCapsule.isHidden else { fail("paperclip visible after manual next") }
             guard engine.readingStateForTesting.pinnedPoemKey == nil else { fail("manual next left pinned key in state") }
             capture("\(scenario)-5-after-manual-next.png")
-            pass("real-hover-click pin=manual unpin=restored-interval autoStable=true manualNextClears=true selectionRegression=true lockedDragNoMove=true locked=\(lockedAtStart) layout=\(initialLayoutLabel) minimal=\(engine.settings.minimalMode) theme=\(engine.settings.resolvedTheme(isSystemDark: appearanceName == "dark").rawValue) frameUnchanged=true")
+            pass("real-hover-click pin=manual unpin=restored-interval autoStable=true manualNextClears=true selectionRegression=\(targetWord) lockedDragNoMove=true approachFromOutside=true locked=\(lockedAtStart) layout=\(initialLayoutLabel) minimal=\(engine.settings.minimalMode) theme=\(engine.settings.resolvedTheme(isSystemDark: appearanceName == "dark").rawValue) frameUnchanged=true")
 
         case "paused":
             guard engine.settings.paused, engine.nextScheduledFireDate == nil, !engine.isPinnedActive else { fail("paused fixture state wrong") }

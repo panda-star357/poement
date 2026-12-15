@@ -78,6 +78,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     private let copyButton = NSButton()
     private let pinCapsule = NSVisualEffectView()
     private let pinButton = NSButton()
+    private let pinControlSize: CGFloat = 24
+    private let topToolGap: CGFloat = 6
     private let toastLabel = PassthroughToastLabel(labelWithString: "")
     private var toastWork: DispatchWorkItem?
     private var hoverTrackingArea: NSTrackingArea?
@@ -375,7 +377,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         pinCapsule.blendingMode = .withinWindow
         pinCapsule.state = .active
         pinCapsule.wantsLayer = true
-        pinCapsule.layer?.cornerRadius = 11
+        pinCapsule.layer?.cornerRadius = pinControlSize * 0.5
         pinCapsule.layer?.cornerCurve = .continuous
         pinCapsule.layer?.masksToBounds = true
         pinCapsule.layer?.borderWidth = 0.5
@@ -413,9 +415,31 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         return provider()
     }
 
+    /// Left edge of the top-right tool row (hover capsule + optional paperclip)
+    /// for this card width. Also used to reserve text space for the eyebrow so
+    /// the secondary pin hint never runs underneath the tools.
+    /// Window moves/resizes (for example manual next to a much taller/shorter
+    /// poem) can carry the card away from a stationary cursor without AppKit
+    /// delivering mouseExited. Drop stale hover state when the pointer is no
+    /// longer inside the card frame.
+    private func syncHoverWithPointerLocation() {
+        if isHoveringCard, !frame.contains(NSEvent.mouseLocation) {
+            isHoveringCard = false
+        }
+    }
+
+    private func topRightToolLeftEdge(windowWidth: CGFloat, padding: CGFloat, hoverControlsEnabled: Bool, pinEligible: Bool) -> CGFloat {
+        let rightMargin = max(10, padding - 4)
+        let hoverWidth = hoverControlsEnabled ? (hoverCapsule.bounds.width > 0 ? hoverCapsule.bounds.width : 114) : 0
+        let pinWidth = pinEligible ? pinControlSize : 0
+        let gap = (hoverWidth > 0 && pinWidth > 0) ? topToolGap : 0
+        return windowWidth - rightMargin - pinWidth - gap - hoverWidth
+    }
+
     /// Lays out the top-right hover tools and the always-visible compact pin.
-    /// The compact pin sits entirely inside the top padding band so it never
-    /// covers body glyphs, title, seal, favorite, or a text selection and never
+    /// The paperclip shares the hover row's vertical center and right edge; its
+    /// frame is identical while pinned (compact) and while hovering so the
+    /// pointer can approach and click it without the target jumping. It never
     /// changes the card frame.
     private func layoutHoverTools(animated: Bool = false) {
         let bounds = rootContainer.bounds
@@ -425,13 +449,17 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         let padding: CGFloat = (activeTheme == .transparent) ? 16 : 24
         let rightMargin = max(10, padding - 4)
         let hoverCapsuleSize = hoverCapsule.bounds.size.width > 0 ? hoverCapsule.bounds.size : NSSize(width: 114, height: 28)
-        let capsuleY = bounds.height - padding - 24
+        // Standard cards keep the existing hover-row height; minimal cards have
+        // no eyebrow/header band, so lift the row slightly to keep clear of the
+        // first body glyphs while preserving a reasonable top margin.
+        let toolTopGap: CGFloat = currentSettings.minimalMode ? 12 : (padding - 4)
+        let capsuleY = bounds.height - toolTopGap - 28
         let eligible = canPinDisplayedPoem && pinStateProvider != nil
         let pinned = eligible && isDisplayedPoemPinned
         let showFullHover = currentSettings.showHoverControls && !isUnlocked && isHoveringCard
-        let pinSize: CGFloat = padding >= 22 ? 22 : max(14, padding - 2)
+        let pinSize = pinControlSize
         let pinX = bounds.width - rightMargin - pinSize
-        let pinY = bounds.height - padding + (padding - pinSize) * 0.5
+        let pinY = capsuleY + (28 - pinSize) * 0.5
         let showPin = eligible && (pinned || showFullHover)
 
         pinCapsule.frame = NSRect(x: pinX, y: pinY, width: pinSize, height: pinSize)
@@ -446,11 +474,17 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             pinCapsule.alphaValue = pinAlpha
         }
         pinButton.contentTintColor = NSColor.white.withAlphaComponent(pinned && !showFullHover ? 0.82 : 0.92)
-        let pinTip = pinned ? localized("解除固定") : localized("固定当前诗（直到手动解除）")
+        let pinLabel = pinned ? localized("解除固定") : localized("固定当前诗（直到手动解除）")
+        let pinTip: String
+        if pinned, let status = currentPinNote, !status.isEmpty {
+            pinTip = "\(pinLabel) · \(status)"
+        } else {
+            pinTip = pinLabel
+        }
         pinButton.toolTip = pinTip
-        pinButton.setAccessibilityLabel(pinTip)
+        pinButton.setAccessibilityLabel(pinLabel)
 
-        let hoverRightEdge = showPin ? (pinX - 6) : (bounds.width - rightMargin)
+        let hoverRightEdge = showPin ? (pinX - topToolGap) : (bounds.width - rightMargin)
         hoverCapsule.frame = NSRect(
             x: hoverRightEdge - hoverCapsuleSize.width,
             y: capsuleY,
@@ -519,6 +553,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
                 onOffsetsSettled?(r, t)
             }
         }
+        syncHoverWithPointerLocation()
         layoutHoverTools(animated: false)
     }
 
@@ -562,6 +597,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     var testingPinButton: NSButton { pinButton }
     var testingPinCapsuleFrame: NSRect { pinCapsule.frame }
     var testingPinButtonHidden: Bool { pinCapsule.isHidden || pinButton.isHidden }
+    var testingPinAccessibilityLabel: String? { pinButton.accessibilityLabel() }
     var testingHoverCapsuleFrame: NSRect { hoverCapsule.frame }
     var testingHoverButtons: [NSButton] { [prevButton, nextButton, favButton, copyButton] }
 
@@ -684,17 +720,21 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             let maxVertW = min(580.0, screenFrame.width * 0.52)
             let maxVertH = screenFrame.height * 0.72
             if vSize.width + padding * 2 <= maxVertW && vSize.height + padding * 2 <= maxVertH {
-                eyebrowView.customAccessibilityLabel = localized("片刻 · 诗")
-                eyebrowView.update(
-                    attributedString: PoemAttributedBuilder.buildEyebrow(palette: palette, subtitle: pinNote),
-                    width: max(120, vSize.width),
-                    palette: palette
-                )
                 let showEyebrow = !settings.minimalMode
-                let eyebrowRowH = showEyebrow ? max(17, eyebrowView.contentHeight) : 0
-                let eyebrowGap: CGFloat = showEyebrow ? 12 : 0
                 let contentW = max(vSize.width, showEyebrow ? 150 : 0)
                 let windowWidth = contentW + padding * 2
+                let eyebrowMaxWidth: CGFloat? = canPinDisplayedPoem
+                    ? max(40, topRightToolLeftEdge(windowWidth: windowWidth, padding: padding, hoverControlsEnabled: settings.showHoverControls, pinEligible: true) - padding - 8)
+                    : nil
+                let eyebrowUpdateWidth = eyebrowMaxWidth.map { max(40, min(max(120, vSize.width), $0)) } ?? max(120, vSize.width)
+                eyebrowView.customAccessibilityLabel = localized("片刻 · 诗")
+                eyebrowView.update(
+                    attributedString: PoemAttributedBuilder.buildEyebrow(palette: palette, subtitle: showEyebrow ? pinNote : nil, maxWidth: eyebrowMaxWidth),
+                    width: eyebrowUpdateWidth,
+                    palette: palette
+                )
+                let eyebrowRowH = showEyebrow ? max(17, eyebrowView.contentHeight) : 0
+                let eyebrowGap: CGFloat = showEyebrow ? 12 : 0
                 let totalHeight = padding + eyebrowRowH + eyebrowGap + vSize.height + padding
 
                 let clampedRight = min(CGFloat(settings.right), max(0, screenFrame.width - windowWidth - 16))
@@ -731,7 +771,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
                 verticalView.isHidden = false
 
                 if showEyebrow {
-                    eyebrowView.frame = NSRect(x: padding, y: totalHeight - padding - eyebrowRowH, width: contentW, height: eyebrowRowH)
+                    let eyebrowFrameWidth = eyebrowMaxWidth.map { min(contentW, max(40, $0)) } ?? contentW
+                    eyebrowView.frame = NSRect(x: padding, y: totalHeight - padding - eyebrowRowH, width: eyebrowFrameWidth, height: eyebrowRowH)
                 }
                 let vertX = padding + (contentW - vSize.width) * 0.5
                 verticalView.frame = NSRect(x: vertX, y: padding, width: vSize.width, height: vSize.height)
@@ -765,6 +806,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
                     contentStack.alphaValue = 1.0
                 }
                 updateExcerptControls(isExcerpt: isExcerptDisplay)
+                syncHoverWithPointerLocation()
                 layoutHoverTools(animated: false)
                 return
             }
@@ -791,10 +833,15 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         dividerView.isHidden = isMinimalHorizontal || (poem == nil)
         minimalFooterView.isHidden = !isMinimalHorizontal
 
+        let eyebrowX: CGFloat = (poem != nil && !isMinimalHorizontal) ? padding + 24 : padding
+        let eyebrowMaxWidth: CGFloat? = canPinDisplayedPoem
+            ? max(40, topRightToolLeftEdge(windowWidth: windowWidth, padding: padding, hoverControlsEnabled: settings.showHoverControls, pinEligible: true) - eyebrowX - 8)
+            : nil
+        let eyebrowUpdateWidth = eyebrowMaxWidth.map { max(40, min(columnWidth - 26, $0)) } ?? (columnWidth - 26)
         eyebrowView.customAccessibilityLabel = localized("片刻 · 诗")
         eyebrowView.update(
-            attributedString: PoemAttributedBuilder.buildEyebrow(palette: palette, subtitle: pinNote),
-            width: columnWidth - 26,
+            attributedString: PoemAttributedBuilder.buildEyebrow(palette: palette, subtitle: isMinimalHorizontal ? nil : pinNote, maxWidth: eyebrowMaxWidth),
+            width: eyebrowUpdateWidth,
             palette: palette
         )
 
@@ -1000,7 +1047,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         if !isMinimalHorizontal {
             if poem != nil {
                 sealBadge.frame = NSRect(x: padding, y: cursorY + (eyebrowRowH - 17) * 0.5, width: 17, height: 17)
-                eyebrowView.frame = NSRect(x: padding + 24, y: cursorY + (eyebrowRowH - eyebrowView.contentHeight) * 0.5, width: columnWidth - 24, height: eyebrowView.contentHeight)
+                let eyebrowFrameWidth = eyebrowMaxWidth.map { min(columnWidth - 24, max(40, $0)) } ?? (columnWidth - 24)
+                eyebrowView.frame = NSRect(x: padding + 24, y: cursorY + (eyebrowRowH - eyebrowView.contentHeight) * 0.5, width: eyebrowFrameWidth, height: eyebrowView.contentHeight)
             } else {
                 eyebrowView.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: eyebrowView.contentHeight)
             }
@@ -1094,6 +1142,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
         updateExcerptControls(isExcerpt: isExcerptDisplay)
         layoutToast()
+        syncHoverWithPointerLocation()
         layoutHoverTools(animated: false)
     }
 

@@ -108,8 +108,7 @@ run_case() {
         if grep -q 'DESKTOP-PIN-LIVE FAIL' "$LOG" 2>/dev/null; then rc=1; break; fi
         if grep -q 'DESKTOP-PIN-LIVE BLOCKED' "$LOG" 2>/dev/null; then rc=2; break; fi
         if ! kill -0 "$CURRENT_PID" >/dev/null 2>&1; then
-            wait "$CURRENT_PID" || rc=$?
-            rc="${rc:-1}"
+            if wait "$CURRENT_PID"; then rc=0; else rc=$?; fi
             break
         fi
         sleep 0.1
@@ -149,6 +148,15 @@ run_toggle vertical-light light celadon vertical 0
 run_toggle minimal-horizontal-dark dark nightInk left 1
 run_toggle minimal-vertical-light light moonWhite vertical 1
 
+# Long bilingual poem (《采花》) in dark/light: row alignment, eyebrow
+# truncation and body/selection geometry on a tall card.
+LIB_LONG_DARK="$TMP/lib-long-dark"
+prepare_lib "$LIB_LONG_DARK" "foreign300-frost-13" nightInk dark left 0 0
+run_case long-dark toggle dark "$LIB_LONG_DARK"
+LIB_LONG_LIGHT="$TMP/lib-long-light"
+prepare_lib "$LIB_LONG_LIGHT" "foreign300-frost-13" warmPaper light left 0 0
+run_case long-light toggle light "$LIB_LONG_LIGHT"
+
 # Originally paused setting must remain paused after pin/unpin.
 LIB_PAUSED="$TMP/lib-paused"
 prepare_lib "$LIB_PAUSED" "cp-26d573765f9527e5c72b" nightInk dark left 0 1
@@ -178,4 +186,4 @@ if [[ "$blocked" -ne 0 ]]; then
     echo "DESKTOP-PIN-LIVE SUITE BLOCKED (session locked or accessibility unavailable; logs in $OUT)" >&2
     exit 2
 fi
-echo "DESKTOP-PIN-LIVE SUITE PASS scenarios=horizontal-dark/light vertical-dark/light minimal-horizontal-dark minimal-vertical-light paused today expiry restart real-os-click=true"
+echo "DESKTOP-PIN-LIVE SUITE PASS scenarios=horizontal-dark/light vertical-dark/light minimal-horizontal-dark minimal-vertical-light long-dark/light paused today expiry restart real-os-click=true"
