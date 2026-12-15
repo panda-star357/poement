@@ -63,6 +63,14 @@ expect() {
     fi
 }
 domain_languages() { defaults read "$RANDOM_ID" AppleLanguages 2>/dev/null || true; }
+expect_real_menu() {
+    local output="$1" label="$2"
+    if [[ -n "$SHOTS_DIR" ]]; then
+        expect "$output" "LANG-PROBE real_menu=1 capture=true" "$label"
+    else
+        expect "$output" "LANG-PROBE real_menu=1" "$label"
+    fi
+}
 expect_domain() {
     local expected="$1" label="$2" got
     got="$(domain_languages)"
@@ -90,7 +98,7 @@ expect_no_domain_languages "initial domain has no AppleLanguages"
 # 2. Real menu action -> Simplified Chinese writes actual app-domain AppleLanguages.
 OUT="$(run_probe zh-Hans "${SHOTS_DIR:+$TMP/zh-menu.png}")"
 expect "$OUT" "LANG-PROBE bundle=$RANDOM_ID" "random bundle id observed"
-expect "$OUT" "LANG-PROBE real_menu=1 capture=true" "real NSMenu action for Chinese"
+expect_real_menu "$OUT" "real NSMenu action for Chinese"
 expect "$OUT" "LANG-PROBE action=zh-Hans selection=zh-Hans preferred=zh-Hans checked=zh-Hans" "Chinese menu action result"
 expect "$OUT" "prompt=Restart Poement to apply the language" "Chinese switch restart prompt (English UI)"
 expect "$OUT" "LANG-PROBE data.unchanged=true" "Chinese switch data"
@@ -106,7 +114,7 @@ expect "$OUT" "LANG-PROBE data.unchanged=true" "restart Chinese data"
 
 # 4. Real menu action -> English.
 OUT="$(run_probe en "${SHOTS_DIR:+$TMP/en-menu.png}")"
-expect "$OUT" "LANG-PROBE real_menu=1 capture=true" "real NSMenu action for English"
+expect_real_menu "$OUT" "real NSMenu action for English"
 expect "$OUT" "LANG-PROBE action=en selection=en preferred=en checked=en" "English menu action result"
 expect "$OUT" "prompt=重新启动 Poement 以应用语言" "English switch restart prompt"
 expect_domain "en" "domain after English action"
@@ -125,7 +133,7 @@ expect "$OUT" "menu.before title=界面语言 checked=zh-Hans" "real app-domain 
 
 # 6. Real menu action -> System Default clears the actual app-domain override; restart follows real system (English).
 OUT="$(run_probe system)"
-expect "$OUT" "LANG-PROBE real_menu=1 capture=true" "real NSMenu action for System Default"
+expect_real_menu "$OUT" "real NSMenu action for System Default"
 expect "$OUT" "LANG-PROBE action=system selection=system preferred=en checked=system" "System Default clears override"
 expect "$OUT" "prompt=重新启动 Poement 以应用语言" "System Default restart prompt"
 expect_no_domain_languages "domain after System Default"
