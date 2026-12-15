@@ -85,10 +85,8 @@
 "已固定（剩余约 %@ 分钟）" = "Pinned (about %@ min left)";
 "已固定（直到手动解除）" = "Pinned Until Unpinned";
 "已复制" = "Copied";
-"已复制 ✓" = "Copied ✓";
 "已恢复 %@ 首私人诗歌。" = "Private poems restored: %@.";
 "已撤销恢复" = "Restore Undone";
-"已收藏 ♥" = "Saved ♥";
 "已读" = "Read";
 "年代（可选）" = "Era (optional)";
 "开机自动启动" = "Open at Login";
@@ -313,13 +311,8 @@
 "现有公版诗库无法通过校验，视为未知/损坏版本，已保留，未自动覆盖。" = "The current public library failed validation. It was treated as unknown/corrupt and kept; it was not overwritten.";
 "更新已在替换后中断，升级日志已保留；下次启动会尝试完成或回滚。" = "The update was interrupted after replacement. The upgrade journal was kept; the next launch will try to finish or roll back.";
 "升级未完成。原公版诗库与私人诗库均保留。" = "The upgrade did not complete. The original public library and your private library are both preserved.";
-"测试注入：备份阶段失败" = "Test injection: backup stage failed";
 "备份文件缺失或内容不一致" = "The backup file is missing or its content differs.";
-"测试注入：暂存写入失败" = "Test injection: staging write failed";
 "暂存文件 SHA-256 不一致" = "The staged file's SHA-256 does not match.";
-"测试注入：替换阶段失败" = "Test injection: replacement stage failed";
-"测试注入：写入后校验失败" = "Test injection: post-write verification failed";
-"测试注入：回滚阶段失败" = "Test injection: rollback stage failed";
 "旧官方版本" = "older official revision";
 "公版诗库已更新并回读校验通过；私人诗库、收藏、阅读历史与设置均未改动。" = "The public library was updated and verified by reading it back. Your private poems, favorites, reading history and settings were not changed.";
 "%@（已回滚到原版本）" = "%@ (rolled back to the original revision)";
@@ -392,8 +385,6 @@
 "私人诗摘回滚失败，备份已保留：%@" = "Private-excerpt rollback failed; the backup was kept: %@";
 "这条摘录已不存在。" = "This excerpt no longer exists.";
 "私人诗摘正在被其他操作更新，请稍后重试。" = "Private excerpts are being updated by another operation. Try again shortly.";
-"测试注入：备份失败" = "Test injection: backup failed";
-"测试注入：写入失败" = "Test injection: write failed";
 "写入后无法重新读取" = "Could not re-read after writing";
 "写入后记录数量或 ID 不一致" = "Record count or IDs differ after writing";
 "文件不可读" = "file is unreadable";
@@ -492,7 +483,6 @@
 "私人诗库存在缺失或重复的稳定 ID，已拒绝破坏性写入" = "The private library has a missing or duplicate stable ID; destructive writes were refused.";
 "清空回收站…" = "Empty Trash…";
 "回滚前检测到外部修改，已保留外部内容" = "An external edit was detected before rollback; the external content was preserved.";
-"测试注入：回收站提交失败" = "Test injection: recycle-bin commit failed";
 "原诗已隐藏，可在「管理 → 已隐藏」中恢复显示" = "The source poem is hidden. Restore it from Manage → Hidden.";
 "发现无法读取的旧目录回收站文件，已保留原文件：%@" = "Found an unreadable recycle-bin file in the legacy directory; the original file was kept: %@";
 "发现旧目录中的回收站记录，但迁移失败；旧文件已保留：%@" = "Found recycle-bin records in the legacy directory but migration failed; the original file was kept: %@";
@@ -555,3 +545,11 @@
 "重新启动 Poement 以应用语言" = "Restart Poement to apply the language";
 "界面语言将在下次启动时生效。你可以继续使用当前窗口，稍后手动重新打开 Poement。" = "The interface language will take effect the next time Poement starts. You can keep using the current window and reopen Poement later.";
 "稍后重启" = "Later";
+
+// 1.7.1 UI polish
+"已收藏" = "Saved";
+"已选中 %@ 首诗歌" = "%@ Poems Selected";
+"右键可批量管理" = "Right-click to manage the selected poems";
+"旧摘正文" = "Excerpt text";
+"旧摘出处" = "Excerpt source";
+"警告" = "Warning";

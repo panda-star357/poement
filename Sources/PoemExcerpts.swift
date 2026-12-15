@@ -441,6 +441,7 @@ enum ExcerptDateFormatter {
 
 // MARK: - Store
 
+#if POEMENT_SELF_TESTS
 struct ExcerptStoreTestHooks {
     var failBackup = false
     var failWrite = false
@@ -450,9 +451,12 @@ struct ExcerptStoreTestHooks {
     /// comparison can detect the damage.
     var injectTextMismatchOnVerification = false
 }
+#endif
 
 enum PoemExcerptStore {
+    #if POEMENT_SELF_TESTS
     static var testHooks = ExcerptStoreTestHooks()
+    #endif
 
     static func fileURL(in libraryDir: URL) -> URL {
         libraryDir.appendingPathComponent("excerpts.json")
@@ -604,17 +608,21 @@ enum PoemExcerptStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(file)
 
+        #if POEMENT_SELF_TESTS
         if testHooks.failBackup {
             throw ExcerptStoreError.writeFailed(localized("测试注入：备份失败"))
         }
+        #endif
         var backupURL: URL?
         if let existingData {
             backupURL = try createBackup(of: existingData, in: libraryDir)
         }
 
+        #if POEMENT_SELF_TESTS
         if testHooks.failWrite {
             throw ExcerptStoreError.writeFailed(localized("测试注入：写入失败"))
         }
+        #endif
         do {
             try LibraryStore.atomicWrite(data: data, to: url)
         } catch {
@@ -622,6 +630,7 @@ enum PoemExcerptStore {
         }
 
         do {
+            #if POEMENT_SELF_TESTS
             if testHooks.failVerification {
                 throw ExcerptStoreError.verificationFailed(localized("测试注入：写入后校验失败"))
             }
@@ -634,6 +643,7 @@ enum PoemExcerptStore {
                 let tampered = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
                 try tampered.write(to: url, options: .atomic)
             }
+            #endif
             guard let writtenData = try? Data(contentsOf: url), writtenData == data else {
                 throw ExcerptStoreError.verificationFailed(localized("写入后的文件字节与预期不一致"))
             }
@@ -767,6 +777,12 @@ enum RevisitStateStore {
 
 // MARK: - Excerpt display poem
 
+enum ReaderDocumentScroll {
+    case top
+    case preserveOrigin
+    case preserveOriginClamped
+}
+
 enum ExcerptDisplayBuilder {
     static func poem(for excerpt: PoemExcerpt) -> NormalizedPoem {
         let language: String
@@ -804,8 +820,10 @@ enum ExcerptDisplayBuilder {
         )
     }
 
-    static func metaText(for excerpt: PoemExcerpt) -> String {
-        var parts: [String] = [excerpt.title, excerpt.author]
+    static func metaText(for excerpt: PoemExcerpt, includeTitle: Bool = true) -> String {
+        var parts: [String] = []
+        if includeTitle { parts.append(excerpt.title) }
+        parts.append(excerpt.author)
         parts.append(ExcerptDateFormatter.excerptedLabel(for: excerpt.createdAt))
         parts.append(excerpt.textType.displayName)
         if let translator = excerpt.translator?.trimmingCharacters(in: .whitespacesAndNewlines), !translator.isEmpty {
@@ -823,6 +841,91 @@ final class ExcerptTextView: NSTextView {
 
     private static let extractTag = 9_417
     private static let separatorTag = 9_418
+
+    /// Shared reader configuration.  An NSTextView created with `ExcerptTextView()`
+    /// starts with a zero frame; on some SDK-linked runtimes (e.g. apps linked
+    /// against the macOS 15 SDK running on macOS 27) the scroll view does not
+    /// grow that zero width on its own, so the text container width becomes
+    /// negative and the body paints blank even though textStorage is populated.
+    /// Always assign an explicit width before installing the view as documentView.
+    func configureReaderDocument(initialWidth: CGFloat = 480, insets: NSSize) {
+        drawsBackground = false
+        isEditable = false
+        isSelectable = true
+        isRichText = true
+        textContainerInset = insets
+        isVerticallyResizable = true
+        isHorizontallyResizable = false
+        autoresizingMask = [.width]
+        minSize = NSSize(width: 0, height: 0)
+        maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        let width = max(120, initialWidth)
+        frame = NSRect(x: 0, y: 0, width: width, height: 10)
+        textContainer?.widthTracksTextView = true
+        textContainer?.containerSize = NSSize(
+            width: max(40, width - insets.width * 2),
+            height: .greatestFiniteMagnitude
+        )
+    }
+
+    /// Recomputes document width/height from the scroll view's actual content
+    /// area, lays out the full text, and clamps the scroll origin.  Returns the
+    /// computed document height.
+    @discardableResult
+    func layoutReaderDocument(in scrollView: NSScrollView, scroll: ReaderDocumentScroll = .top) -> CGFloat {
+        scrollView.layoutSubtreeIfNeeded()
+        let previousOrigin = scrollView.contentView.bounds.origin
+        let insets = textContainerInset
+        func availableWidth() -> CGFloat {
+            let size = scrollView.contentSize
+            return max(120, size.width > 40 ? size.width : max(160, scrollView.bounds.width))
+        }
+        var width = availableWidth()
+        var documentHeight: CGFloat = 10
+        // Two passes let a legacy/always-visible scroller claim its width and
+        // reflow the text without leaving the document view wider than the clip.
+        for pass in 0..<2 {
+            let clipHeight = max(1, scrollView.contentSize.height)
+            textContainer?.widthTracksTextView = true
+            textContainer?.containerSize = NSSize(width: max(40, width - insets.width * 2), height: .greatestFiniteMagnitude)
+            frame = NSRect(x: 0, y: 0, width: width, height: max(10, frame.height))
+            layoutManager?.ensureLayout(for: textContainer!)
+            let used = layoutManager?.usedRect(for: textContainer!) ?? .zero
+            let textHeight = ceil(used.height) + insets.height * 2 + 2
+            documentHeight = max(10, max(textHeight, clipHeight))
+            frame = NSRect(x: 0, y: 0, width: width, height: documentHeight)
+            layoutManager?.ensureLayout(for: textContainer!)
+            if pass == 0 {
+                scrollView.tile()
+                scrollView.layoutSubtreeIfNeeded()
+                let newWidth = availableWidth()
+                if abs(newWidth - width) > 0.5 {
+                    width = newWidth
+                    continue
+                }
+            }
+            break
+        }
+        let clipHeight = max(0, scrollView.contentSize.height)
+        let maxY = max(0, documentHeight - clipHeight)
+        switch scroll {
+        case .top:
+            scrollView.contentView.scroll(to: .zero)
+        case .preserveOrigin, .preserveOriginClamped:
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, previousOrigin.y), maxY)))
+        }
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        needsDisplay = true
+        return documentHeight
+    }
+
+    /// Replaces the reader text, then sizes the document view explicitly for
+    /// the current scroll view width/height and resets or preserves the origin.
+    @discardableResult
+    func setReaderText(_ attributedString: NSAttributedString, in scrollView: NSScrollView, scroll: ReaderDocumentScroll = .top) -> CGFloat {
+        textStorage?.setAttributedString(attributedString)
+        return layoutReaderDocument(in: scrollView, scroll: scroll)
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         // Capture the selection before AppKit interprets the click.  A right

@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="${POEMENT_APP:-$ROOT/build/Poement.app/Contents/MacOS/Poement}"
+APP="${POEMENT_APP:-$ROOT/build-test/Poement-Test.app/Contents/MacOS/Poement}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -13,15 +13,16 @@ if [[ ! -x "$APP" ]]; then
     exit 1
 fi
 
-mkdir -p "$TMP/home"
+mkdir -p "$TMP/home" "$TMP/guard-state" "$TMP/guard-legacy" "$TMP/state"
+RC2_GUARD=(--app-support-dir "$TMP/guard-state" --legacy-library-dir "$TMP/guard-legacy")
 
 echo "=== RC2-1 settings persistence (in-process) ==="
-HOME="$TMP/home" "$APP" --rc2-settings-test
+HOME="$TMP/home" "$APP" --rc2-settings-test "${RC2_GUARD[@]}"
 
 echo
 echo "=== RC2-1 settings persistence (independent processes) ==="
-HOME="$TMP/home" "$APP" --settings-write-test --library-dir "$TMP/state"
-HOME="$TMP/home" "$APP" --settings-read-test --library-dir "$TMP/state"
+HOME="$TMP/home" "$APP" --settings-write-test --library-dir "$TMP/state" "${RC2_GUARD[@]}"
+HOME="$TMP/home" "$APP" --settings-read-test --library-dir "$TMP/state" "${RC2_GUARD[@]}"
 
 echo
 echo "=== RC2-3 privacy scan gaps ==="

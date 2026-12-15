@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="${POEMENT_APP:-$ROOT/build/Poement.app/Contents/MacOS/Poement}"
+APP="${POEMENT_APP:-$ROOT/build-test/Poement-Test.app/Contents/MacOS/Poement}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -16,11 +16,11 @@ if [[ ! -x "$APP" ]]; then
     exit 1
 fi
 
-mkdir -p "$TMP/home" "$TMP/shots"
+mkdir -p "$TMP/home" "$TMP/shots" "$TMP/guard-state" "$TMP/guard-legacy"
 STATE="$TMP/language-state.json"
 if command -v caffeinate >/dev/null 2>&1; then
-    HOME="$TMP/home" POEMENT_TEST_LANGUAGE_STATE="$STATE" caffeinate -d -i -m -u "$APP" --ui-acceptance-test "$TMP/shots"
+    HOME="$TMP/home" POEMENT_TEST_LANGUAGE_STATE="$STATE" caffeinate -d -i -m -u "$APP" --ui-acceptance-test "$TMP/shots" --app-support-dir "$TMP/guard-state" --legacy-library-dir "$TMP/guard-legacy"
 else
-    HOME="$TMP/home" POEMENT_TEST_LANGUAGE_STATE="$STATE" "$APP" --ui-acceptance-test "$TMP/shots"
+    HOME="$TMP/home" POEMENT_TEST_LANGUAGE_STATE="$STATE" "$APP" --ui-acceptance-test "$TMP/shots" --app-support-dir "$TMP/guard-state" --legacy-library-dir "$TMP/guard-legacy"
 fi
 echo "UI-ACCEPTANCE-SUITE PASS"

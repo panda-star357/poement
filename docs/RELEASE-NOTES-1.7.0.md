@@ -1,7 +1,9 @@
-# Poement 1.7.0 发布说明草稿
+# Poement 1.7.0 发布说明 / Release Notes
+
+## 中文
 
 **Poement 1.7.0 · 拾句与重逢**
-**Excerpts & Rediscovery**
+**Private Excerpts & Reunion**
 
 本版汇总从正式 v1.6.0 到 v1.7.0 的全部变化：既有 v1.6.1 候选中的公版诗库安全升级、热重载、校勘、离线质量检查、译文披露、私人诗摘、偶遇旧摘和竖排优化，也包含本版新增的诗歌管理与 RC2 修复。公版诗库修订号仍为 `2026.12.1`，本版没有改动公版诗库内容或 2,448 个公版 ID。
 
@@ -83,6 +85,9 @@
 ---
 
 ## English
+
+**Poement 1.7.0 · Private Excerpts & Reunion**
+**拾句与重逢**
 
 ### 1. RC2 fixes
 

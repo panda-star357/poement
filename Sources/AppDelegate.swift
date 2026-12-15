@@ -4,13 +4,16 @@ import Foundation
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let engine: RotationEngine
+    #if POEMENT_SELF_TESTS
     var testingEngine: RotationEngine { engine }
+    var testingDesktopWindow: DesktopPoemWindow { window }
     func testingStatusMenu() -> NSMenu {
         rebuildMenu()
         return menu
     }
     var testingMenuObject: NSMenu { menu }
     var testingStatusItemButtonFrame: NSRect? { statusItem?.button?.window?.frame }
+    #endif
     private let window = DesktopPoemWindow()
     private var addPanel: AddPoemPanel?
     private var importPanel: ImportPreviewWindow?
@@ -20,26 +23,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let menu = NSMenu()
     private var isUnlocked = false
     private var lastPreRestoreSnapshotURL: URL?
+    #if POEMENT_SELF_TESTS
     var testingSuppressLanguageRestartPrompt = false
     var testingLanguageRestartPromptObserver: ((NSAlert) -> Void)?
+    #endif
     private var updateProgressPanel: UpdateProgressPanel?
 
     private var launchAgentLabel: String {
         Bundle.main.bundleIdentifier ?? "com.piankeshi.desktop"
     }
     private var launchAgentURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory())
+        #if POEMENT_SELF_TESTS
+        return URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("poement-test-launchagents-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            .appendingPathComponent("\(launchAgentLabel).plist")
+        #else
+        return URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
+        #endif
     }
     private var legacyLaunchAgentURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory())
+        #if POEMENT_SELF_TESTS
+        return URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("poement-test-launchagents-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            .appendingPathComponent("com.panda.piankeshi.plist")
+        #else
+        return URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("Library/LaunchAgents/com.panda.piankeshi.plist")
+        #endif
     }
 
     override init() {
         LibraryStore.bootstrapLibraryIfNeeded()
         let settings = LibraryStore.loadSettings(seedOnly: false)
-        self.engine = RotationEngine(settings: settings, persistChanges: true)
+        self.engine = RotationEngine(settings: settings)
         super.init()
     }
 
@@ -74,6 +91,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.onNext = { [weak self] in self?.engine.next(isManual: true) }
         window.onToggleFavorite = { [weak self] in _ = self?.engine.toggleFavoriteCurrent() }
         window.onCopy = { [weak self] in self?.copyCurrentPoem() }
+        window.onExtractExcerpt = { [weak self] poem, text, type in
+            guard let self else { return .failure(ExcerptStoreError.invalidSource) }
+            return self.engine.addExcerpt(
+                poem: poem,
+                selectedText: text,
+                textType: type,
+                settings: self.engine.settings
+            )
+        }
+        window.onSelectionInteractionChanged = { [weak self] active in
+            self?.engine.setSelectionInteractionPaused(active)
+        }
         window.onOpenFullReader = { [weak self] in self?.openFullReaderForCurrentPoem() }
         window.onOffsetsSettled = { [weak self] newRight, newTop in
             self?.engine.updateOffsetsOnly(right: newRight, top: newTop)
@@ -177,8 +206,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if !engine.warnings.isEmpty {
             for warn in engine.warnings {
-                let wItem = NSMenuItem(title: "⚠ \(warn)", action: nil, keyEquivalent: "")
+                let wItem = NSMenuItem(title: warn, action: nil, keyEquivalent: "")
                 wItem.isEnabled = false
+                if let warningImage = PoementVisuals.warningSymbol(accessibilityDescription: localized("警告")) {
+                    wItem.image = warningImage
+                }
                 menu.addItem(wItem)
             }
             if engine.hasPrivateBackup {
@@ -217,8 +249,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         if displayedExcerpt == nil, let pinNote = engine.pinStatusText {
-            let pinInfo = NSMenuItem(title: "📌 \(pinNote)", action: nil, keyEquivalent: "")
+            let pinInfo = NSMenuItem(title: pinNote, action: nil, keyEquivalent: "")
             pinInfo.isEnabled = false
+            if let pinImage = PoementVisuals.symbol(
+                ["pin", "pin.fill"],
+                accessibilityDescription: localized("临时固定当前诗"),
+                pointSize: 13,
+                weight: .regular
+            ) {
+                pinInfo.image = pinImage
+            }
             menu.addItem(pinInfo)
         }
         menu.addItem(.separator())
@@ -573,8 +613,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keyEquivalent: ""
         )
         publicItem.target = self
-        if publicStatus?.status.needsAttention == true {
-            publicItem.title = "⚠ " + publicItem.title
+        if publicStatus?.status.needsAttention == true,
+           let warningImage = PoementVisuals.warningSymbol(accessibilityDescription: localized("需要处理")) {
+            publicItem.image = warningImage
         }
         libManageMenu.addItem(publicItem)
 
@@ -1076,8 +1117,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.messageText = localized("重新启动 Poement 以应用语言")
         alert.informativeText = localized("界面语言将在下次启动时生效。你可以继续使用当前窗口，稍后手动重新打开 Poement。")
         alert.addButton(withTitle: localized("稍后重启"))
+        #if POEMENT_SELF_TESTS
         testingLanguageRestartPromptObserver?(alert)
         if testingSuppressLanguageRestartPrompt { return }
+        #endif
         NSApp.activate(ignoringOtherApps: true)
         _ = alert.runModal()
     }

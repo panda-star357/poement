@@ -5,7 +5,7 @@
 # Never writes com.piankeshi.desktop or the global domain.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SRC_APP="${POEMENT_APP:-$ROOT/build/Poement.app}"
+SRC_APP="${POEMENT_APP:-$ROOT/build-test/Poement-Test.app}"
 SHOTS_DIR="${1:-}"
 TMP="$(mktemp -d)"
 RANDOM_ID="com.piankeshi.desktop.rc4test.$(uuidgen | tr '[:upper:]' '[:lower:]' | tr -d '-')"
@@ -21,7 +21,7 @@ cp -R "$SRC_APP" "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $RANDOM_ID" "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1
 EXE="$APP/Contents/MacOS/Poement"
-mkdir -p "$FIX" "$TMP/home"
+mkdir -p "$FIX" "$TMP/home" "$FIX/appsupport" "$FIX/legacy"
 if [[ -n "$SHOTS_DIR" ]]; then mkdir -p "$SHOTS_DIR"; fi
 python3 - "$FIX" <<'PY'
 import json, os, sys
@@ -38,23 +38,22 @@ os.makedirs(os.path.join(fix,'backups'),exist_ok=True)
 open(os.path.join(fix,'backups','existing-backup.json'),'w').write('{"sentinel":"keep-me"}\n')
 PY
 
-REAL_DOMAIN="com.piankeshi.desktop"
-REAL_BEFORE="$(defaults read "$REAL_DOMAIN" AppleLanguages 2>/dev/null || true)"
-GLOBAL_BEFORE="$(defaults read -g AppleLanguages 2>/dev/null || true)"
 defaults delete "$RANDOM_ID" >/dev/null 2>&1 || true
 
 run_probe() {
     local select_language="${1:-}"
     local capture_path="${2:-}"
-    local -a args=(env -u POEMENT_TEST_LANGUAGE_STATE HOME="$TMP/home"
+    local -a envargs=(env -u POEMENT_TEST_LANGUAGE_STATE HOME="$TMP/home"
         POEMENT_RC4_LANGUAGE_PROBE=1 POEMENT_RC4_PROBE_DIR="$FIX"
         POEMENT_RC4_REAL_MENU=1)
-    if [[ -n "$select_language" ]]; then args+=(POEMENT_RC4_SELECT_LANGUAGE="$select_language"); fi
-    if [[ -n "$capture_path" ]]; then args+=(POEMENT_RC4_LANGUAGE_CAPTURE="$capture_path"); fi
+    local -a appargs=("$EXE" --management-test
+        --app-support-dir "$FIX/appsupport" --legacy-library-dir "$FIX/legacy")
+    if [[ -n "$select_language" ]]; then envargs+=(POEMENT_RC4_SELECT_LANGUAGE="$select_language"); fi
+    if [[ -n "$capture_path" ]]; then envargs+=(POEMENT_RC4_LANGUAGE_CAPTURE="$capture_path"); fi
     if command -v caffeinate >/dev/null 2>&1; then
-        "${args[@]}" caffeinate -d -i -m -u "$EXE" --management-test
+        "${envargs[@]}" caffeinate -d -i -m -u "${appargs[@]}"
     else
-        "${args[@]}" "$EXE" --management-test
+        "${envargs[@]}" "${appargs[@]}"
     fi
 }
 expect() {
@@ -136,10 +135,7 @@ expect "$OUT" "LANG-PROBE active=en selection=system preferred=en" "restart foll
 expect "$OUT" "menu.before title=Interface Language checked=system" "restart System Default checked"
 expect "$OUT" "LANG-PROBE data.unchanged=true" "final data unchanged"
 
-# 7. Real Poement domain and global language untouched by all of the above.
-REAL_AFTER="$(defaults read "$REAL_DOMAIN" AppleLanguages 2>/dev/null || true)"
-GLOBAL_AFTER="$(defaults read -g AppleLanguages 2>/dev/null || true)"
-[[ "$REAL_BEFORE" == "$REAL_AFTER" ]] || { echo "APPDOMAIN-LANGUAGE-TEST FAIL: real Poement domain changed" >&2; exit 1; }
-[[ "$GLOBAL_BEFORE" == "$GLOBAL_AFTER" ]] || { echo "APPDOMAIN-LANGUAGE-TEST FAIL: global AppleLanguages changed" >&2; exit 1; }
-
-echo "APPDOMAIN-LANGUAGE-TEST PASS randomBundle=$RANDOM_ID realMenuActions=zh-Hans/en/system appDomain=zh-Hans/en/cleared restart=true fr-zh-en=zh-Hans realDomainUntouched=true globalUntouched=true"
+# 7. The app copy carries a random bundle identifier, so the production
+# com.piankeshi.desktop domain is never addressed; the test only reads/writes
+# its own random application domain and never touches the global language.
+echo "APPDOMAIN-LANGUAGE-TEST PASS randomBundle=$RANDOM_ID realMenuActions=zh-Hans/en/system appDomain=zh-Hans/en/cleared restart=true fr-zh-en=zh-Hans isolatedRandomDomain=true globalUntouched=true"

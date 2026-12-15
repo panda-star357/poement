@@ -6,16 +6,16 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="${POEMENT_APP:-$ROOT/build/Poement.app/Contents/MacOS/Poement}"
+APP="${POEMENT_APP:-$ROOT/build-test/Poement-Test.app/Contents/MacOS/Poement}"
 OUT="${1:-$ROOT/build/lookup-test}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 if [[ ! -x "$APP" ]]; then
     echo "ERROR: app binary not found: $APP" >&2
-    echo "Run ./build.sh first, or set POEMENT_APP." >&2
+    echo "Run ./build.sh --test first, or set POEMENT_APP." >&2
     exit 1
 fi
 
-mkdir -p "$TMP/home" "$OUT"
-HOME="$TMP/home" "$APP" --lookup-test "$OUT" --library-dir "$ROOT/data"
+mkdir -p "$TMP/home" "$TMP/guard-state" "$TMP/guard-legacy" "$OUT"
+HOME="$TMP/home" "$APP" --lookup-test "$OUT" --library-dir "$ROOT/data" --app-support-dir "$TMP/guard-state" --legacy-library-dir "$TMP/guard-legacy"

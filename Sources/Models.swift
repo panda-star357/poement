@@ -736,8 +736,10 @@ enum PrivateBackupKind {
 
 final class LibraryStore {
     static var libraryDirectoryOverride: URL?
+    #if POEMENT_SELF_TESTS
     static var appSupportDirectoryOverride: URL?
     static var legacyLibraryOverride: URL?
+    #endif
     static var publicLibraryBootstrapResult: PublicLibraryBootstrapResult?
 
     static let realDefaultUbersichtLib = URL(fileURLWithPath: NSHomeDirectory())
@@ -746,12 +748,30 @@ final class LibraryStore {
     static let realAppSupportDir = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Application Support/PianKeShi", isDirectory: true)
 
+    #if POEMENT_SELF_TESTS
+    /// Test builds never fall back to the real production directories when a
+    /// test clears an override.  Unset overrides resolve under the temporary
+    /// directory instead.
+    private static let testUnsetAppSupportDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        .appendingPathComponent("poement-test-unset-appsupport-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+    private static let testUnsetLegacyDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        .appendingPathComponent("poement-test-unset-legacy-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+    #endif
+
     static var defaultUbersichtLib: URL {
-        legacyLibraryOverride ?? realDefaultUbersichtLib
+        #if POEMENT_SELF_TESTS
+        return legacyLibraryOverride ?? testUnsetLegacyDir
+        #else
+        return realDefaultUbersichtLib
+        #endif
     }
 
     static var appSupportDir: URL {
-        appSupportDirectoryOverride ?? realAppSupportDir
+        #if POEMENT_SELF_TESTS
+        return appSupportDirectoryOverride ?? testUnsetAppSupportDir
+        #else
+        return realAppSupportDir
+        #endif
     }
 
     static var stateDir: URL {
@@ -761,6 +781,27 @@ final class LibraryStore {
     static var settingsURL: URL { stateDir.appendingPathComponent("settings.json") }
     static var favoritesURL: URL { stateDir.appendingPathComponent("favorites.json") }
     static var readingStateURL: URL { stateDir.appendingPathComponent("reading-state.json") }
+
+    #if POEMENT_SELF_TESTS
+    /// Test-build safety guard: refuse isolation overrides that point at the
+    /// real production app-support or legacy library locations (or their
+    /// ancestors).  This is a pure path comparison and never touches disk.
+    static func isUnsafeIsolationPath(_ url: URL) -> Bool {
+        let standardized = url.standardizedFileURL.path
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        let guarded = [
+            realAppSupportDir.standardizedFileURL.path,
+            realDefaultUbersichtLib.standardizedFileURL.path,
+            home.appendingPathComponent("Library/Application Support").standardizedFileURL.path
+        ]
+        for real in guarded {
+            if standardized == real || standardized.hasPrefix(real + "/") || real.hasPrefix(standardized + "/") {
+                return true
+            }
+        }
+        return false
+    }
+    #endif
 
     static func bundledLibraryDirectory() -> URL? {
         guard let resURL = Bundle.main.resourceURL else { return nil }

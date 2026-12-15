@@ -75,12 +75,14 @@ private final class ManagementContextPayload: NSObject {
     }
 }
 
+#if POEMENT_SELF_TESTS
 /// Read-only view of a menu item's payload for regression tests.
 struct ManagementContextPayloadInfo: Equatable {
     let action: String
     let poemKeys: [String]
     let entryIDs: [String]
 }
+#endif
 
 private final class ManagementUndoPayload: NSObject {
     let name: String
@@ -135,14 +137,27 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
             case .recent: return "clock"
             case .unread: return "circle.dashed"
             case .classical: return "scroll"
-            case .modernChinese: return "text.quote"
+            case .modernChinese: return "book.pages"
             case .foreign: return "globe"
             case .privateModern: return "bookmark"
             case .songCiMasters: return "sparkles"
             case .byAuthor: return "person.2"
-            case .excluded: return "arrow.triangle.2.circlepath"
+            case .excluded: return "pause.circle"
             case .hidden: return "eye.slash"
             case .trash: return "trash"
+            }
+        }
+
+        /// First available symbol wins; keeps excerpts (`text.quote`) and
+        /// modern/contemporary public-domain poetry (`book.pages`) distinct,
+        /// and safely degrades if a symbol is unavailable on the OS.
+        var symbolCandidates: [String] {
+            switch self {
+            case .excerpts: return ["text.quote", "quote.bubble", "book.closed"]
+            case .modernChinese: return ["book.pages", "book.closed", "text.quote"]
+            case .excluded: return ["pause.circle", "pause"]
+            case .favorites: return ["heart", "heart.fill"]
+            default: return [symbolName]
             }
         }
 
@@ -189,6 +204,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
     private let countLabel = NSTextField(labelWithString: "")
     private let feedbackLabel = NSTextField(labelWithString: "")
     private var feedbackWork: DispatchWorkItem?
+    private var copyFeedbackWork: DispatchWorkItem?
     private let addPoemButton = NSButton(title: localized("添加私人诗…"), target: nil, action: nil)
 
     private let splitView = NSSplitView()
@@ -201,8 +217,15 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
 
     private let readerTitleLabel = NSTextField(labelWithString: "")
     private let readerMetaLabel = NSTextField(labelWithString: "")
+    private let readerRule = NSBox()
     private let readerScrollView = NSScrollView()
     private let readerTextView = ExcerptTextView()
+    private let bottomRule = NSBox()
+    private let actionBar = NSStackView()
+    private let multiSelectContainer = NSView()
+    private let multiSelectTitle = NSTextField(labelWithString: "")
+    private let multiSelectSubtitle = NSTextField(labelWithString: "")
+    private var isMultiSelectActive = false
     private let favButton = NSButton(title: localized("收藏"), target: nil, action: nil)
     private let copyButton = NSButton(title: localized("复制"), target: nil, action: nil)
     private let showOnDesktopButton = NSButton(title: localized("在桌面显示"), target: nil, action: nil)
@@ -229,11 +252,13 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
     private var selectedExcerpt: PoemExcerpt? = nil
     private var selectedTrash: RecycleEntry? = nil
     private let managementUndoManager = UndoManager()
+    #if POEMENT_SELF_TESTS
     private(set) var testingDestructiveEscUsed = false
     /// Test-only observer invoked just before a destructive confirmation
     /// becomes modal.  It may inspect or capture the real alert window and
     /// schedule a key event; it must not replace the confirmation path.
     var testingDestructiveAlertObserver: ((NSAlert) -> Void)?
+    #endif
     private var pendingExtract: (poem: NormalizedPoem, text: String, type: ExcerptTextType)?
     private var pendingExcerptLocation: PoemExcerpt?
 
@@ -387,9 +412,13 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         readerMetaLabel.translatesAutoresizingMaskIntoConstraints = false
         readerMetaLabel.font = NSFont.systemFont(ofSize: 12.5)
         readerMetaLabel.textColor = .secondaryLabelColor
+        readerMetaLabel.lineBreakMode = .byTruncatingTail
+        readerMetaLabel.usesSingleLineMode = true
+        readerMetaLabel.maximumNumberOfLines = 1
+        readerMetaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        readerMetaLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         readerContainer.addSubview(readerMetaLabel)
 
-        let readerRule = NSBox()
         readerRule.translatesAutoresizingMaskIntoConstraints = false
         readerRule.boxType = .separator
         readerContainer.addSubview(readerRule)
@@ -398,25 +427,17 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         readerScrollView.borderType = .noBorder
         readerScrollView.drawsBackground = false
         readerScrollView.hasVerticalScroller = true
-        readerTextView.drawsBackground = false
-        readerTextView.isEditable = false
-        readerTextView.isSelectable = true
-        readerTextView.isRichText = true
-        readerTextView.textContainerInset = NSSize(width: 4, height: 10)
-        readerTextView.isVerticallyResizable = true
-        readerTextView.isHorizontallyResizable = false
-        readerTextView.textContainer?.widthTracksTextView = true
+        readerScrollView.autohidesScrollers = true
+        readerTextView.configureReaderDocument(initialWidth: 400, insets: NSSize(width: 4, height: 10))
         readerTextView.onPrepareExtract = { [weak self] text in self?.prepareExtractFromReader(text: text) ?? false }
         readerTextView.onExtractSelection = { [weak self] in self?.performExtractFromReader() }
         scrollViewConfigure(readerScrollView, textView: readerTextView)
         readerContainer.addSubview(readerScrollView)
 
-        let bottomRule = NSBox()
         bottomRule.translatesAutoresizingMaskIntoConstraints = false
         bottomRule.boxType = .separator
         readerContainer.addSubview(bottomRule)
 
-        let actionBar = NSStackView()
         actionBar.translatesAutoresizingMaskIntoConstraints = false
         actionBar.orientation = .horizontal
         actionBar.spacing = 8
@@ -444,6 +465,10 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         restoreTrashButton.isHidden = true
         deleteTrashButton.isHidden = true
         emptyTrashButton.isHidden = true
+        // Permanent deletion actions are marked as destructive so AppKit and
+        // assistive technologies present them distinctly from Restore.
+        deleteTrashButton.hasDestructiveAction = true
+        emptyTrashButton.hasDestructiveAction = true
 
         let spacer = NSView()
         spacer.translatesAutoresizingMaskIntoConstraints = false
@@ -457,6 +482,37 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         actionBar.addArrangedSubview(showOnDesktopButton)
 
         readerContainer.addSubview(actionBar)
+
+        multiSelectContainer.translatesAutoresizingMaskIntoConstraints = false
+        multiSelectContainer.isHidden = true
+        multiSelectTitle.translatesAutoresizingMaskIntoConstraints = false
+        multiSelectTitle.font = NSFont.systemFont(ofSize: 17, weight: .medium)
+        multiSelectTitle.textColor = .secondaryLabelColor
+        multiSelectTitle.alignment = .center
+        multiSelectTitle.lineBreakMode = .byWordWrapping
+        multiSelectTitle.maximumNumberOfLines = 0
+        multiSelectSubtitle.translatesAutoresizingMaskIntoConstraints = false
+        multiSelectSubtitle.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+        multiSelectSubtitle.textColor = .tertiaryLabelColor
+        multiSelectSubtitle.alignment = .center
+        multiSelectSubtitle.lineBreakMode = .byWordWrapping
+        multiSelectSubtitle.maximumNumberOfLines = 0
+        multiSelectContainer.addSubview(multiSelectTitle)
+        multiSelectContainer.addSubview(multiSelectSubtitle)
+        readerContainer.addSubview(multiSelectContainer)
+        NSLayoutConstraint.activate([
+            multiSelectContainer.centerXAnchor.constraint(equalTo: readerContainer.centerXAnchor),
+            multiSelectContainer.centerYAnchor.constraint(equalTo: readerContainer.centerYAnchor),
+            multiSelectContainer.leadingAnchor.constraint(greaterThanOrEqualTo: readerContainer.leadingAnchor, constant: 40),
+            multiSelectContainer.trailingAnchor.constraint(lessThanOrEqualTo: readerContainer.trailingAnchor, constant: -40),
+            multiSelectTitle.topAnchor.constraint(equalTo: multiSelectContainer.topAnchor),
+            multiSelectTitle.leadingAnchor.constraint(equalTo: multiSelectContainer.leadingAnchor),
+            multiSelectTitle.trailingAnchor.constraint(equalTo: multiSelectContainer.trailingAnchor),
+            multiSelectSubtitle.topAnchor.constraint(equalTo: multiSelectTitle.bottomAnchor, constant: 8),
+            multiSelectSubtitle.leadingAnchor.constraint(equalTo: multiSelectContainer.leadingAnchor),
+            multiSelectSubtitle.trailingAnchor.constraint(equalTo: multiSelectContainer.trailingAnchor),
+            multiSelectSubtitle.bottomAnchor.constraint(equalTo: multiSelectContainer.bottomAnchor)
+        ])
 
         NSLayoutConstraint.activate([
             readerTitleLabel.topAnchor.constraint(equalTo: readerContainer.topAnchor, constant: 20),
@@ -574,6 +630,8 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         window?.makeKeyAndOrderFront(nil)
         splitView.setPosition(195, ofDividerAt: 0)
         splitView.setPosition(465, ofDividerAt: 1)
+        window?.contentView?.layoutSubtreeIfNeeded()
+        readerTextView.layoutReaderDocument(in: readerScrollView, scroll: .preserveOriginClamped)
     }
 
     func openAuthor(_ author: String, selectPoemKey: String? = nil, activateApp: Bool = true) {
@@ -608,6 +666,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         splitView.setPosition(465, ofDividerAt: 1)
     }
 
+    #if POEMENT_SELF_TESTS
     func selectSectionForTesting(_ section: SidebarSection, search: String = "", author: String? = nil) {
         currentSection = section
         drilledAuthor = author
@@ -646,6 +705,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
     func testingGoToPoem() {
         actionGoToPoem()
     }
+    #endif
 
     // MARK: - Selection, context menu and undo
 
@@ -657,9 +717,11 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         })
     }
 
+    #if POEMENT_SELF_TESTS
     var testingSelectedPoemKeys: [String] {
         Array(selectedPoemKeys()).sorted()
     }
+    #endif
 
     private func selectedTrashEntryIDs() -> Set<String> {
         guard currentSection == .trash else { return [] }
@@ -668,10 +730,29 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         })
     }
 
+    #if POEMENT_SELF_TESTS
     func testingSelectPoemKeys(_ keys: [String]) {
         let indexes = IndexSet(displayedPoems.enumerated().compactMap { keys.contains($0.element.key) ? $0.offset : nil })
         listTable.selectRowIndexes(indexes, byExtendingSelection: false)
+        syncReaderForSelectedRows()
     }
+
+    var testingIsMultiSelectActive: Bool { isMultiSelectActive }
+    var testingMultiSelectTitle: String { isMultiSelectActive ? multiSelectTitle.stringValue : "" }
+    var testingMultiSelectSubtitle: String { isMultiSelectActive ? multiSelectSubtitle.stringValue : "" }
+    var testingActionBarHidden: Bool { actionBar.isHidden }
+    var testingFavButton: NSButton { favButton }
+    var testingCopyButton: NSButton { copyButton }
+    var testingDeleteTrashButton: NSButton { deleteTrashButton }
+    var testingEmptyTrashButton: NSButton { emptyTrashButton }
+    var testingReaderTitleHidden: Bool { readerTitleLabel.isHidden }
+    var testingReaderScrollHidden: Bool { readerScrollView.isHidden }
+    var testingReaderScrollView: NSScrollView { readerScrollView }
+    var testingReaderMetaText: String { readerMetaLabel.stringValue }
+    var testingReaderTitleText: String { readerTitleLabel.stringValue }
+    var testingReaderMetaLineBreak: NSLineBreakMode { readerMetaLabel.lineBreakMode }
+    var testingReaderMetaCompression: NSLayoutConstraint.Priority { readerMetaLabel.contentCompressionResistancePriority(for: .horizontal) }
+    var testingMultiSelectContainerHidden: Bool { multiSelectContainer.isHidden }
 
     func testingSelectTrashIDs(_ ids: [String]) {
         let indexes = IndexSet(displayedTrash.enumerated().compactMap { ids.contains($0.element.entryID) ? $0.offset : nil })
@@ -744,6 +825,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         let rect = emptyTrashButton.convert(emptyTrashButton.bounds, to: nil)
         return window.convertToScreen(rect)
     }
+    #endif
 
     private func performSelectAllIfAppropriate() -> Bool {
         guard let responder = window?.firstResponder, responder === listTable else { return false }
@@ -787,10 +869,20 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         item.target = self
         item.representedObject = ManagementContextPayload(action: action, poemKeys: poemKeys, entryIDs: entryIDs)
         item.isEnabled = enabled
-        if let systemImage,
-           let image = NSImage(systemSymbolName: systemImage, accessibilityDescription: title) {
-            image.isTemplate = true
-            item.image = image
+        if let systemImage {
+            let candidates: [String]
+            switch systemImage {
+            case "doc.on.doc": candidates = ["doc.on.doc", "doc.on.clipboard"]
+            case "heart.slash": candidates = ["heart.slash", "heart"]
+            case "pause.circle": candidates = ["pause.circle", "pause"]
+            case "play.circle": candidates = ["play.circle", "play"]
+            case "eye.slash": candidates = ["eye.slash", "eye"]
+            case "trash": candidates = ["trash", "trash.fill"]
+            default: candidates = [systemImage]
+            }
+            if let image = PoementVisuals.symbol(candidates, accessibilityDescription: title, pointSize: 13, weight: .regular) {
+                item.image = image
+            }
         }
         if let toolTip {
             item.toolTip = toolTip
@@ -1248,11 +1340,15 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
     private func confirmDestructive(title: String, message: String, confirmTitle: String) -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         let alert = makeDestructiveAlert(title: title, message: message, confirmTitle: confirmTitle)
+        #if POEMENT_SELF_TESTS
         testingDestructiveAlertObserver?(alert)
         testingDestructiveEscUsed = false
+        #endif
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 {
+                #if POEMENT_SELF_TESTS
                 self?.testingDestructiveEscUsed = true
+                #endif
                 NSApp.stopModal(withCode: .alertFirstButtonReturn)
                 return nil
             }
@@ -1263,6 +1359,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         return response == .alertSecondButtonReturn
     }
 
+    #if POEMENT_SELF_TESTS
     func testingShowDestructiveAlert() -> NSAlert {
         let count = max(1, Set(engine.recycleEntries.map(\.entryID)).count)
         let alert = makeDestructiveAlert(
@@ -1291,6 +1388,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         performEmptyTrash()
         return engine.recycleEntries.count != before
     }
+    #endif
 
     @objc private func actionRestoreTrashButton() {
         performRestoreTrash(entryIDs: selectedTrashEntryIDs())
@@ -1367,8 +1465,8 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
             displayedTrash = []
             countLabel.stringValue = localized("共 %@ 位作者", String(describing: displayedAuthors.count))
             listTable.reloadData()
-            if selectedPoem == nil, let first = engine.currentPoem {
-                updateReader(with: first)
+            if selectedPoem == nil {
+                updateReader(with: engine.currentPoem)
             }
             return
         }
@@ -1469,15 +1567,100 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
             listTable.selectRowIndexes(selectedIndexes, byExtendingSelection: false)
             if let first = selectedIndexes.first {
                 listTable.scrollRowToVisible(first)
-                updateReader(with: displayedPoems[first])
             }
+        }
+        isUpdatingSelectionProgrammatically = false
+        syncReaderForSelectedRows()
+    }
+
+    // MARK: - Multi-select summary and reader state
+
+    /// Switches the right-hand pane between the ordinary single-poem reader
+    /// and the soft multi-select summary.  Single-poem actions are hidden while
+    /// multiple rows are selected so they cannot be mistaken for batch actions.
+    private func setMultiSelectPresentation(_ active: Bool, count: Int = 0) {
+        if active {
+            isMultiSelectActive = true
+            selectedPoem = nil
+            selectedExcerpt = nil
+            selectedTrash = nil
+            multiSelectTitle.stringValue = localized("已选中 %@ 首诗歌", String(count))
+            multiSelectSubtitle.stringValue = localized("右键可批量管理")
+            readerTitleLabel.isHidden = true
+            readerMetaLabel.isHidden = true
+            readerRule.isHidden = true
+            readerScrollView.isHidden = true
+            bottomRule.isHidden = true
+            actionBar.isHidden = true
+            multiSelectContainer.isHidden = false
+        } else if isMultiSelectActive {
+            isMultiSelectActive = false
+            multiSelectContainer.isHidden = true
+            readerTitleLabel.isHidden = false
+            readerMetaLabel.isHidden = false
+            readerRule.isHidden = false
+            readerScrollView.isHidden = false
+            bottomRule.isHidden = false
+            actionBar.isHidden = false
+        }
+    }
+
+    private func syncReaderForSelectedRows() {
+        guard currentSection != .excerpts, currentSection != .trash,
+              !(currentSection == .byAuthor && drilledAuthor == nil) else { return }
+        let keys = selectedPoemKeys()
+        if keys.count >= 2 {
+            setMultiSelectPresentation(true, count: keys.count)
+            return
+        }
+        if let key = keys.first, let poem = engine.poemsByKey[key] {
+            updateReader(with: poem)
         } else {
             updateReader(with: nil)
         }
-        isUpdatingSelectionProgrammatically = false
+    }
+
+    private func updateFavoriteButton(isFavorite: Bool) {
+        let title = isFavorite ? localized("已收藏") : localized("收藏")
+        let actionDesc = isFavorite ? localized("取消收藏") : localized("收藏")
+        PoementVisuals.applySymbol(
+            to: favButton,
+            names: isFavorite ? ["heart.fill"] : ["heart"],
+            title: title,
+            accessibilityDescription: actionDesc,
+            pointSize: 12.5,
+            weight: .semibold,
+            tint: isFavorite ? PoementVisuals.heartDynamic : NSColor.secondaryLabelColor
+        )
+    }
+
+    private func setCopyButton(copied: Bool, normalTitle: String) {
+        let title = copied ? localized("已复制") : normalTitle
+        let desc = copied ? localized("已复制") : normalTitle
+        PoementVisuals.applySymbol(
+            to: copyButton,
+            names: copied ? ["checkmark"] : ["doc.on.doc", "doc.on.clipboard"],
+            title: title,
+            accessibilityDescription: desc,
+            pointSize: 12,
+            weight: copied ? .semibold : .medium,
+            tint: copied ? NSColor.systemGreen : nil
+        )
+    }
+
+    private func flashCopyCheckmark(resetTitle: @escaping () -> String) {
+        copyFeedbackWork?.cancel()
+        setCopyButton(copied: true, normalTitle: resetTitle())
+        let work = DispatchWorkItem { [weak self] in
+            self?.setCopyButton(copied: false, normalTitle: resetTitle())
+        }
+        copyFeedbackWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
     }
 
     private func updateReader(with poem: NormalizedPoem?) {
+        copyFeedbackWork?.cancel()
+        setMultiSelectPresentation(false)
         selectedPoem = poem
         selectedExcerpt = nil
         selectedTrash = nil
@@ -1494,7 +1677,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         guard let poem else {
             readerTitleLabel.stringValue = localized("无匹配结果")
             readerMetaLabel.stringValue = ""
-            readerTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
+            readerTextView.setReaderText(NSAttributedString(string: ""), in: readerScrollView, scroll: .top)
             favButton.isEnabled = false
             copyButton.isEnabled = false
             showOnDesktopButton.isEnabled = false
@@ -1539,14 +1722,13 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         readerSettings.fontSize = max(17.0, s.fontSize)
         let centered = poem.shouldCenterBody(settings: s)
         let bodyAttr = PoemAttributedBuilder.buildBody(poem: poem, settings: readerSettings, palette: palette, centered: centered)
-        readerTextView.textStorage?.setAttributedString(bodyAttr)
-        readerTextView.scrollToBeginningOfDocument(nil)
+        readerTextView.setReaderText(bodyAttr, in: readerScrollView, scroll: .top)
 
         let isFav = engine.isFavorite(poem)
         favButton.isEnabled = true
-        favButton.title = isFav ? localized("已收藏 ♥") : localized("收藏")
+        updateFavoriteButton(isFavorite: isFav)
         copyButton.isEnabled = true
-        copyButton.title = localized("复制")
+        setCopyButton(copied: false, normalTitle: localized("复制"))
         showOnDesktopButton.isEnabled = true
         sameAuthorButton.isEnabled = true
         rotateAuthorButton.isEnabled = true
@@ -1554,6 +1736,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
     }
 
     private func updateEmptyExcerptReader() {
+        setMultiSelectPresentation(false)
         selectedPoem = nil
         selectedExcerpt = nil
         selectedTrash = nil
@@ -1562,7 +1745,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         emptyTrashButton.isHidden = true
         readerTitleLabel.stringValue = localized("还没有私人诗摘")
         readerMetaLabel.stringValue = localized("在全文阅读或诗库阅读中选中诗句，右键「摘录选文」。")
-        readerTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
+        readerTextView.setReaderText(NSAttributedString(string: ""), in: readerScrollView, scroll: .top)
         favButton.isHidden = true
         sameAuthorButton.isHidden = true
         rotateAuthorButton.isHidden = true
@@ -1570,10 +1753,14 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         goToPoemButton.isHidden = true
         removeExcerptButton.isHidden = true
         copyButton.isEnabled = false
+        copyFeedbackWork?.cancel()
+        setCopyButton(copied: false, normalTitle: localized("复制"))
         undoRemoveButton.isHidden = !engine.canUndoExcerptRemoval
     }
 
     private func updateReader(withExcerpt excerpt: PoemExcerpt) {
+        copyFeedbackWork?.cancel()
+        setMultiSelectPresentation(false)
         selectedPoem = nil
         selectedExcerpt = excerpt
         selectedTrash = nil
@@ -1583,7 +1770,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         let s = engine.settings
         readerTitleLabel.font = s.importedFont(size: 22) ?? PoemAttributedBuilder.titleFont(style: s.fontStyle, size: 22)
         readerTitleLabel.stringValue = excerpt.title
-        readerMetaLabel.stringValue = ExcerptDisplayBuilder.metaText(for: excerpt)
+        readerMetaLabel.stringValue = ExcerptDisplayBuilder.metaText(for: excerpt, includeTitle: false)
 
         let font: NSFont
         if excerpt.textType == .translation || excerpt.textType == .parallel {
@@ -1600,8 +1787,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
             .foregroundColor: NSColor.labelColor,
             .paragraphStyle: para
         ])
-        readerTextView.textStorage?.setAttributedString(attr)
-        readerTextView.scrollToBeginningOfDocument(nil)
+        readerTextView.setReaderText(attr, in: readerScrollView, scroll: .top)
 
         favButton.isHidden = true
         sameAuthorButton.isHidden = true
@@ -1612,7 +1798,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         removeExcerptButton.isHidden = false
         undoRemoveButton.isHidden = !engine.canUndoExcerptRemoval
         copyButton.isEnabled = true
-        copyButton.title = localized("复制摘录")
+        setCopyButton(copied: false, normalTitle: localized("复制摘录"))
     }
 
     private func trashText(for entry: RecycleEntry) -> String {
@@ -1629,6 +1815,8 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
     }
 
     private func updateReader(withTrash entry: RecycleEntry) {
+        copyFeedbackWork?.cancel()
+        setMultiSelectPresentation(false)
         selectedPoem = nil
         selectedExcerpt = nil
         selectedTrash = entry
@@ -1656,8 +1844,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
             .foregroundColor: NSColor.labelColor,
             .paragraphStyle: para
         ])
-        readerTextView.textStorage?.setAttributedString(attr)
-        readerTextView.scrollToBeginningOfDocument(nil)
+        readerTextView.setReaderText(attr, in: readerScrollView, scroll: .top)
 
         favButton.isHidden = true
         sameAuthorButton.isHidden = true
@@ -1667,7 +1854,7 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
         removeExcerptButton.isHidden = true
         undoRemoveButton.isHidden = true
         copyButton.isEnabled = true
-        copyButton.title = localized("复制")
+        setCopyButton(copied: false, normalTitle: localized("复制"))
         restoreTrashButton.isHidden = false
         deleteTrashButton.isHidden = false
         emptyTrashButton.isHidden = engine.recycleEntries.isEmpty
@@ -1733,35 +1920,29 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
     @objc private func actionFavorite() {
         guard let poem = selectedPoem, let onToggleFavorite else { return }
         let fav = onToggleFavorite(poem)
-        favButton.title = fav ? localized("已收藏 ♥") : localized("收藏")
+        updateFavoriteButton(isFavorite: fav)
         listTable.reloadData()
     }
 
     @objc private func actionCopy() {
+        let resetTitle: () -> String = { [weak self] in
+            self?.selectedExcerpt != nil ? localized("复制摘录") : localized("复制")
+        }
         if let excerpt = selectedExcerpt {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(excerpt.text, forType: .string)
-            copyButton.title = localized("已复制 ✓")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                self?.copyButton.title = localized("复制摘录")
-            }
+            flashCopyCheckmark(resetTitle: resetTitle)
             return
         }
         if let entry = selectedTrash {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(trashText(for: entry), forType: .string)
-            copyButton.title = localized("已复制 ✓")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                self?.copyButton.title = localized("复制")
-            }
+            flashCopyCheckmark(resetTitle: resetTitle)
             return
         }
         guard let poem = selectedPoem else { return }
         onCopyPoem?(poem)
-        copyButton.title = localized("已复制 ✓")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.copyButton.title = localized("复制")
-        }
+        flashCopyCheckmark(resetTitle: resetTitle)
     }
 
     @objc private func actionShowOnDesktop() {
@@ -1892,6 +2073,10 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
 
     func windowWillClose(_ notification: Notification) {
         engine.releaseSearchIndex()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        readerTextView.layoutReaderDocument(in: readerScrollView, scroll: .preserveOriginClamped)
     }
 
     // MARK: - NSTableViewDataSource & Delegate
@@ -2034,7 +2219,15 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
                         cnt.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
                     ])
                 }
-                (cell.viewWithTag(1) as? NSImageView)?.image = NSImage(systemSymbolName: section.symbolName, accessibilityDescription: section.title)
+                let symbolImage = PoementVisuals.symbol(
+                    section.symbolCandidates,
+                    accessibilityDescription: section.title,
+                    pointSize: 12.5,
+                    weight: .regular
+                )
+                let imageView = cell.viewWithTag(1) as? NSImageView
+                imageView?.image = symbolImage
+                imageView?.setAccessibilityLabel(section.title)
                 (cell.viewWithTag(2) as? NSTextField)?.stringValue = section.title
                 (cell.viewWithTag(3) as? NSTextField)?.stringValue = "\(sidebarCount(for: section))"
                 return cell
@@ -2222,23 +2415,30 @@ final class LibraryBrowserWindowController: NSWindowController, NSWindowDelegate
             return
         }
         if tv === listTable {
-            guard row >= 0 else { return }
             if currentSection == .excerpts {
-                if row < displayedExcerpts.count {
+                if row >= 0 && row < displayedExcerpts.count {
                     updateReader(withExcerpt: displayedExcerpts[row])
+                } else if row < 0 {
+                    updateEmptyExcerptReader()
                 }
-            } else if currentSection == .trash {
-                if row < displayedTrash.count {
+                return
+            }
+            if currentSection == .trash {
+                if row >= 0 && row < displayedTrash.count {
                     updateReader(withTrash: displayedTrash[row])
+                } else if row < 0 {
+                    updateReader(with: nil)
                 }
-            } else if currentSection == .byAuthor && drilledAuthor == nil {
-                if row < displayedAuthors.count {
+                return
+            }
+            if currentSection == .byAuthor && drilledAuthor == nil {
+                if row >= 0 && row < displayedAuthors.count {
                     drilledAuthor = displayedAuthors[row].author
                     refreshData(preserveSelection: false)
                 }
-            } else if row < displayedPoems.count {
-                updateReader(with: displayedPoems[row])
+                return
             }
+            syncReaderForSelectedRows()
         }
     }
 }

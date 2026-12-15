@@ -370,13 +370,17 @@ enum ManagementFileWriter {
 
 // MARK: - Private library transactions
 
+#if POEMENT_SELF_TESTS
 struct PoemManagementStoreTestHooks {
     var externalEditBeforePrivateWrite: Data?
     var failRecycleCommitSave = false
 }
+#endif
 
 enum PoemManagementStore {
+    #if POEMENT_SELF_TESTS
     static var testHooks = PoemManagementStoreTestHooks()
+    #endif
 
     struct PrivateSnapshot {
         let data: Data
@@ -479,9 +483,11 @@ enum PoemManagementStore {
         do {
             try removePrivateObjects(ids: ids, from: privateSnapshot, in: libraryDir)
             privateCommitted = true
+            #if POEMENT_SELF_TESTS
             if testHooks.failRecycleCommitSave {
                 throw PoemManagementError.writeFailed(localized("测试注入：回收站提交失败"))
             }
+            #endif
             var committed = updatedRecycle
             committed.pendingOperation = nil
             committed.pendingIDs = []
@@ -516,9 +522,11 @@ enum PoemManagementStore {
         }
         let output = try JSONSerialization.data(withJSONObject: kept, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         let url = libraryDir.appendingPathComponent("my-poems.json")
+        #if POEMENT_SELF_TESTS
         if let external = testHooks.externalEditBeforePrivateWrite {
             try external.write(to: url, options: .atomic)
         }
+        #endif
         guard let liveData = try? Data(contentsOf: url), liveData == snapshot.data else {
             throw PoemManagementError.writeBusy("my-poems.json")
         }
@@ -590,9 +598,11 @@ enum PoemManagementStore {
         let markedData = try RecycleBinStore.save(marked, to: recycleDir, previousData: recycleData)
 
         do {
+            #if POEMENT_SELF_TESTS
             if let external = testHooks.externalEditBeforePrivateWrite {
                 try external.write(to: myURL, options: .atomic)
             }
+            #endif
             guard let liveData = try? Data(contentsOf: myURL), liveData == snapshot.data else {
                 throw PoemManagementError.writeBusy("my-poems.json")
             }

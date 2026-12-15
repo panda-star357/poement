@@ -16,7 +16,7 @@ Poement is a native desktop poetry reader for **macOS 14+**, universal for Apple
 2. 双击打开磁盘映像，把左边的 **Poement** 图标拖到右边的 **Applications（应用程序）** 文件夹。
 3. 弹出磁盘映像，打开「启动台」或「应用程序」中的 Poement。菜单栏会出现红色印章图标，桌面上开始显示诗句。
 
-![Poement DMG 安装窗口](images/dmg-window.png)
+![Poement DMG 安装窗口](images/showcase/08-dmg-install.png)
 
 > 升级前请先退出旧版。若旧版开启了「开机自动启动」，请先在旧版菜单里关闭，再在新版重新开启。
 
@@ -96,7 +96,7 @@ cd poement
 2. Open the disk image and drag **Poement** onto the **Applications** folder.
 3. Eject the disk image, then open Poement from Launchpad or Applications. A red seal appears in the menu bar and poems begin to appear on the desktop.
 
-![Poement DMG installer window](images/dmg-window.png)
+![Poement DMG installer window](images/showcase/08-dmg-install.png)
 
 > Quit the old version before upgrading. If it was set to launch at login, turn that off in the old version first, then enable it again in the new one.
 

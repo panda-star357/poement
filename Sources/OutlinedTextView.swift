@@ -109,7 +109,7 @@ final class HairlineDividerView: NSView {
     }
 }
 
-final class OutlinedTextView: NSView {
+final class OutlinedTextView: NSView, NSMenuDelegate {
     private let strokeStorage = NSTextStorage()
     private let strokeLayout = NSLayoutManager()
     private let strokeContainer = NSTextContainer(size: NSSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
@@ -127,6 +127,257 @@ final class OutlinedTextView: NSView {
     private(set) var contentHeight: CGFloat = 0
 
     var customAccessibilityLabel: String = ""
+
+    // MARK: - In-place text selection (desktop poem body)
+
+    var allowsTextSelection = false
+    var allowsExcerptExtraction = true
+    var onSelectionInteractionChanged: ((Bool) -> Void)?
+    var onExtractSelection: ((String) -> Void)?
+    var onFallbackMenu: ((NSEvent) -> NSMenu?)?
+    private(set) var selectionAnchor: Int = 0
+    private(set) var selectionCurrent: Int = 0
+    private var isDraggingSelection = false
+    private var selectionInteractionActive = false
+    private var selectionMenuTracking = false
+
+    var selectedRange: NSRange {
+        let length = fillStorage.length
+        let lo = min(max(0, min(selectionAnchor, selectionCurrent)), length)
+        let hi = min(max(0, max(selectionAnchor, selectionCurrent)), length)
+        return NSRange(location: lo, length: max(0, hi - lo))
+    }
+
+    var hasSelection: Bool { selectedRange.length > 0 }
+
+    var selectedText: String {
+        let range = selectedRange
+        guard range.length > 0 else { return "" }
+        return (fillStorage.string as NSString).substring(with: range)
+    }
+
+    func clearSelection() {
+        let changed = selectionAnchor != 0 || selectionCurrent != 0
+        selectionAnchor = 0
+        selectionCurrent = 0
+        isDraggingSelection = false
+        if changed { needsDisplay = true }
+        endSelectionInteractionIfNeeded()
+    }
+
+    private func beginSelectionInteraction() {
+        guard !selectionInteractionActive else { return }
+        selectionInteractionActive = true
+        onSelectionInteractionChanged?(true)
+    }
+
+    private func endSelectionInteractionIfNeeded() {
+        guard selectionInteractionActive, !isDraggingSelection, !selectionMenuTracking else { return }
+        selectionInteractionActive = false
+        onSelectionInteractionChanged?(false)
+    }
+
+    func selectionRects(for range: NSRange) -> [NSRect] {
+        guard range.length > 0, fillStorage.length > 0, range.location >= 0, NSMaxRange(range) <= fillStorage.length else { return [] }
+        fillLayout.ensureLayout(for: fillContainer)
+        let glyphRange = fillLayout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return [] }
+        var rects: [NSRect] = []
+        fillLayout.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, lineGlyphRange, _ in
+            let intersection = NSIntersectionRange(lineGlyphRange, glyphRange)
+            guard intersection.length > 0 else { return }
+            let rect = self.fillLayout.boundingRect(forGlyphRange: intersection, in: self.fillContainer)
+            if rect.width > 0.5 && rect.height > 0.5 {
+                rects.append(rect)
+            } else {
+                // Selection covering only a line break: show a small caret-like box at the line end.
+                let thin = NSRect(x: max(usedRect.minX, usedRect.maxX - 2), y: usedRect.minY, width: 4, height: max(4, usedRect.height))
+                rects.append(thin)
+            }
+        }
+        return rects
+    }
+
+    private func snappedBoundary(_ index: Int, in string: NSString, preferAfter: Bool) -> Int {
+        if index <= 0 { return 0 }
+        if index >= string.length { return string.length }
+        let sequence = string.rangeOfComposedCharacterSequence(at: index)
+        if index == sequence.location || index == NSMaxRange(sequence) { return index }
+        return preferAfter ? NSMaxRange(sequence) : sequence.location
+    }
+
+    private func selectionHitIndex(at point: NSPoint, requireGlyphHit: Bool) -> Int? {
+        guard fillStorage.length > 0 else { return nil }
+        fillLayout.ensureLayout(for: fillContainer)
+        let glyphCount = fillLayout.numberOfGlyphs
+        guard glyphCount > 0 else { return nil }
+        var fraction: CGFloat = 0
+        let glyphIndex = fillLayout.glyphIndex(for: point, in: fillContainer, fractionOfDistanceThroughGlyph: &fraction)
+        let clamped = max(0, min(glyphIndex, glyphCount - 1))
+        if requireGlyphHit {
+            var hit = false
+            for gi in Set([clamped, max(0, clamped - 1), min(glyphCount - 1, clamped + 1)]) {
+                let box = fillLayout.boundingRect(forGlyphRange: NSRange(location: gi, length: 1), in: fillContainer)
+                if !box.isEmpty && box.insetBy(dx: -3, dy: -3).contains(point) {
+                    hit = true
+                    break
+                }
+            }
+            if !hit {
+                let lineRect = fillLayout.lineFragmentUsedRect(forGlyphAt: clamped, effectiveRange: nil)
+                let tolerance = lineRect.insetBy(dx: -3, dy: -3)
+                if tolerance.contains(point) && point.x >= lineRect.minX - 3 && point.x <= lineRect.maxX + 3 {
+                    hit = true
+                }
+            }
+            if !hit { return nil }
+        }
+        var candidate: Int
+        if glyphIndex >= glyphCount {
+            let last = fillLayout.characterRange(forGlyphRange: NSRange(location: glyphCount - 1, length: 1), actualGlyphRange: nil)
+            candidate = NSMaxRange(last)
+        } else {
+            let range = fillLayout.characterRange(forGlyphRange: NSRange(location: clamped, length: 1), actualGlyphRange: nil)
+            candidate = fraction > 0.5 ? NSMaxRange(range) : range.location
+        }
+        let nsString = fillStorage.string as NSString
+        return snappedBoundary(candidate, in: nsString, preferAfter: fraction > 0.5)
+    }
+
+    private func selectionBaselinePoint() -> NSPoint {
+        guard let first = selectionRects(for: selectedRange).first else { return .zero }
+        return NSPoint(x: first.minX + 2, y: first.minY + first.height * 0.8)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard allowsTextSelection else {
+            return onFallbackMenu?(event) ?? super.menu(for: event)
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        if hasSelection, selectionRects(for: selectedRange).contains(where: { $0.insetBy(dx: -3, dy: -3).contains(point) }) {
+            selectionMenuTracking = true
+            beginSelectionInteraction()
+            return PoementTextSelection.makeMenu(
+                target: self,
+                allowExtract: allowsExcerptExtraction && !selectedText.isEmpty,
+                extractAction: #selector(extractSelectionMenuAction(_:)),
+                copyAction: #selector(copySelectionMenuAction(_:)),
+                lookupAction: #selector(lookupSelectionMenuAction(_:)),
+                delegate: self
+            )
+        }
+        if hasSelection { clearSelection() }
+        return onFallbackMenu?(event) ?? super.menu(for: event)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        selectionMenuTracking = false
+        endSelectionInteractionIfNeeded()
+    }
+
+    @objc private func extractSelectionMenuAction(_ sender: Any?) {
+        guard allowsExcerptExtraction else { return }
+        let text = selectedText
+        guard !text.isEmpty else { return }
+        onExtractSelection?(text)
+    }
+
+    @objc private func copySelectionMenuAction(_ sender: Any?) {
+        let text = selectedText
+        guard !text.isEmpty else { return }
+        PoementTextSelection.copyToPasteboard(text)
+    }
+
+    @objc private func lookupSelectionMenuAction(_ sender: Any?) {
+        let text = selectedText
+        guard !text.isEmpty else { return }
+        PoementTextSelection.lookup(text, in: self, baselinePoint: selectionBaselinePoint())
+    }
+
+    // When this view is selectable, AppKit must not start a background
+    // window drag before the view sees mouse-down; otherwise an unlocked
+    // desktop card would move instead of selecting text.  A drag that starts
+    // on blank body area forwards to performWindowDrag explicitly below when
+    // the window is unlocked (isMovableByWindowBackground).
+    override var mouseDownCanMoveWindow: Bool {
+        allowsTextSelection ? false : super.mouseDownCanMoveWindow
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard allowsTextSelection else {
+            super.mouseDown(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let index = selectionHitIndex(at: point, requireGlyphHit: true) else {
+            if hasSelection { clearSelection() }
+            if let window, window.isMovableByWindowBackground {
+                window.performDrag(with: event)
+            } else {
+                super.mouseDown(with: event)
+            }
+            return
+        }
+        selectionAnchor = index
+        selectionCurrent = index
+        isDraggingSelection = true
+        beginSelectionInteraction()
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isDraggingSelection else {
+            super.mouseDragged(with: event)
+            return
+        }
+        _ = autoscroll(with: event)
+        let point = convert(event.locationInWindow, from: nil)
+        if let index = selectionHitIndex(at: point, requireGlyphHit: false), index != selectionCurrent {
+            selectionCurrent = index
+            needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if isDraggingSelection {
+            isDraggingSelection = false
+            endSelectionInteractionIfNeeded()
+            needsDisplay = true
+        } else {
+            super.mouseUp(with: event)
+        }
+    }
+
+    #if POEMENT_SELF_TESTS
+    func testingSelectCharacters(from start: Int, to end: Int) {
+        let length = fillStorage.length
+        selectionAnchor = max(0, min(start, length))
+        selectionCurrent = max(0, min(end, length))
+        needsDisplay = true
+    }
+
+    func testingGlyphRect(forCharacterIndex index: Int) -> NSRect? {
+        guard fillStorage.length > 0, index >= 0, index < fillStorage.length else { return nil }
+        fillLayout.ensureLayout(for: fillContainer)
+        let glyphRange = fillLayout.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return nil }
+        let rect = fillLayout.boundingRect(forGlyphRange: glyphRange, in: fillContainer)
+        return rect.isEmpty ? nil : rect
+    }
+
+    func testingGlyphCenter(forCharacterIndex index: Int) -> NSPoint? {
+        guard let rect = testingGlyphRect(forCharacterIndex: index) else { return nil }
+        return NSPoint(x: rect.midX, y: rect.midY)
+    }
+
+    func testingSelectionRects() -> [NSRect] {
+        selectionRects(for: selectedRange)
+    }
+
+    func testingHitIndex(at point: NSPoint, requireGlyphHit: Bool) -> Int? {
+        selectionHitIndex(at: point, requireGlyphHit: requireGlyphHit)
+    }
+    #endif
 
     override var isFlipped: Bool { true }
 
@@ -185,7 +436,15 @@ final class OutlinedTextView: NSView {
         fillContainer.containerSize = NSSize(width: currentWidth, height: CGFloat.greatestFiniteMagnitude)
         strokeContainer.containerSize = NSSize(width: currentWidth, height: CGFloat.greatestFiniteMagnitude)
 
+        let previousString = fillStorage.string
         fillStorage.setAttributedString(attributedString)
+        if previousString != attributedString.string {
+            let hadSelection = selectionAnchor != 0 || selectionCurrent != 0 || isDraggingSelection
+            selectionAnchor = 0
+            selectionCurrent = 0
+            isDraggingSelection = false
+            if hadSelection { endSelectionInteractionIfNeeded() }
+        }
 
         if useOutline && strokeWidth > 0 {
             let strokeAttr = NSMutableAttributedString(attributedString: attributedString)
@@ -214,6 +473,20 @@ final class OutlinedTextView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let fillRange = fillLayout.glyphRange(for: fillContainer)
         guard fillRange.length > 0 else { return }
+
+        if hasSelection {
+            let rects = selectionRects(for: selectedRange)
+            if !rects.isEmpty {
+                NSColor.controlAccentColor.withAlphaComponent(0.34).setFill()
+                for rect in rects {
+                    NSBezierPath(
+                        roundedRect: rect.insetBy(dx: -1.5, dy: -1.5),
+                        xRadius: 3,
+                        yRadius: 3
+                    ).fill()
+                }
+            }
+        }
 
         if useOutline && strokeWidth > 0 {
             let strokeRange = strokeLayout.glyphRange(for: strokeContainer)
@@ -276,6 +549,7 @@ enum PoemAttributedBuilder {
         let shadowAlpha: CGFloat
         let sealDropShadow: Bool
         let sealBackgroundColor: NSColor
+        let heartColor: NSColor
 
         init(
             primary: NSColor,
@@ -288,7 +562,8 @@ enum PoemAttributedBuilder {
             shadowBlur: CGFloat,
             shadowAlpha: CGFloat,
             sealDropShadow: Bool,
-            sealBackgroundColor: NSColor = NSColor(srgbRed: 0.722, green: 0.231, blue: 0.165, alpha: 0.94)
+            sealBackgroundColor: NSColor = NSColor(srgbRed: 0.722, green: 0.231, blue: 0.165, alpha: 0.94),
+            heartColor: NSColor = PoementVisuals.heartLight
         ) {
             self.primary = primary
             self.secondary = secondary
@@ -301,6 +576,7 @@ enum PoemAttributedBuilder {
             self.shadowAlpha = shadowAlpha
             self.sealDropShadow = sealDropShadow
             self.sealBackgroundColor = sealBackgroundColor
+            self.heartColor = heartColor
         }
     }
 
@@ -328,7 +604,8 @@ enum PoemAttributedBuilder {
                 strokeWidth: 4.6,
                 shadowBlur: 3.5,
                 shadowAlpha: 0.52,
-                sealDropShadow: true
+                sealDropShadow: true,
+                heartColor: isLightText ? PoementVisuals.heartDark : PoementVisuals.heartLight
             )
         case .frostedGlass:
             let primary = settings.textColor
@@ -346,7 +623,8 @@ enum PoemAttributedBuilder {
                 strokeWidth: 1.6,
                 shadowBlur: 2.4,
                 shadowAlpha: 0.34,
-                sealDropShadow: false
+                sealDropShadow: false,
+                heartColor: isLightText ? PoementVisuals.heartDark : PoementVisuals.heartLight
             )
         case .warmPaper:
             let ink = NSColor(srgbRed: 38/255.0, green: 35/255.0, blue: 31/255.0, alpha: 1.0)       // #26231F
@@ -362,7 +640,8 @@ enum PoemAttributedBuilder {
                 strokeWidth: 0,
                 shadowBlur: 0,
                 shadowAlpha: 0,
-                sealDropShadow: false
+                sealDropShadow: false,
+                heartColor: PoementVisuals.heartLight
             )
         case .moonWhite:
             let ink = NSColor(srgbRed: 53/255.0, green: 69/255.0, blue: 74/255.0, alpha: 1.0)       // #35454A
@@ -380,7 +659,8 @@ enum PoemAttributedBuilder {
                 shadowBlur: 0,
                 shadowAlpha: 0,
                 sealDropShadow: false,
-                sealBackgroundColor: seal
+                sealBackgroundColor: seal,
+                heartColor: PoementVisuals.heartLight
             )
         case .celadon:
             let ink = NSColor(srgbRed: 52/255.0, green: 75/255.0, blue: 69/255.0, alpha: 1.0)       // #344B45
@@ -398,7 +678,8 @@ enum PoemAttributedBuilder {
                 shadowBlur: 0,
                 shadowAlpha: 0,
                 sealDropShadow: false,
-                sealBackgroundColor: seal
+                sealBackgroundColor: seal,
+                heartColor: PoementVisuals.heartLight
             )
         case .nightInk:
             let ink = NSColor(srgbRed: 227/255.0, green: 223/255.0, blue: 213/255.0, alpha: 1.0)   // #E3DFD5
@@ -416,7 +697,8 @@ enum PoemAttributedBuilder {
                 shadowBlur: 0,
                 shadowAlpha: 0,
                 sealDropShadow: false,
-                sealBackgroundColor: seal
+                sealBackgroundColor: seal,
+                heartColor: PoementVisuals.heartDark
             )
         }
     }
@@ -568,10 +850,9 @@ enum PoemAttributedBuilder {
         ]))
 
         if isFavorite {
-            let heartColor = NSColor(srgbRed: 0.851, green: 0.290, blue: 0.220, alpha: 0.95)
             out.append(NSAttributedString(string: "  ♥", attributes: [
                 .font: NSFont.systemFont(ofSize: authorSize * 0.92),
-                .foregroundColor: heartColor,
+                .foregroundColor: palette.heartColor,
                 .paragraphStyle: authorPara
             ]))
         }
@@ -598,10 +879,9 @@ enum PoemAttributedBuilder {
             .paragraphStyle: para
         ])
         if isFavorite {
-            let heartColor = NSColor(srgbRed: 0.851, green: 0.290, blue: 0.220, alpha: 0.95)
             out.append(NSAttributedString(string: "  ♥", attributes: [
                 .font: NSFont.systemFont(ofSize: sigSize * 0.92),
-                .foregroundColor: heartColor,
+                .foregroundColor: palette.heartColor,
                 .paragraphStyle: para
             ]))
         }
@@ -632,6 +912,79 @@ enum PoemAttributedBuilder {
         let effectiveText = poem.displayBodyText()
         let out = NSMutableAttributedString()
         appendVerseBlock(effectiveText, font: primaryFont, color: palette.primary, secondaryColor: palette.secondary, fontSize: fontSize, topGap: 0, layoutStyle: layoutStyle, to: out)
+        return out
+    }
+
+    /// Revisit-excerpt quote: the saved text is the visual center and is
+    /// rendered verbatim.  No trimming, punctuation changes, quote decoration
+    /// or line reflow other than natural wrapping is applied.
+    static func buildRevisitExcerptQuote(
+        text: String,
+        language: String,
+        settings: AppSettings,
+        palette: Palette,
+        centered: Bool
+    ) -> NSAttributedString {
+        let quoteSize = CGFloat(settings.fontSize) + 2.0
+        let font: NSFont
+        if language == "en" {
+            font = settings.importedFont(size: quoteSize) ?? englishFont(style: settings.fontStyle, size: quoteSize)
+        } else {
+            font = settings.importedFont(size: quoteSize) ?? chineseBodyFont(style: settings.fontStyle, size: quoteSize)
+        }
+        let para = NSMutableParagraphStyle()
+        para.alignment = centered ? .center : .left
+        para.lineSpacing = quoteSize * 0.42
+        para.paragraphSpacing = 0
+        para.firstLineHeadIndent = 0
+        para.headIndent = 0
+        let lines = text.components(separatedBy: "\n")
+        let out = NSMutableAttributedString()
+        for (index, line) in lines.enumerated() {
+            let content = index == lines.count - 1 ? line : line + "\n"
+            out.append(NSAttributedString(string: content, attributes: [
+                .font: font,
+                .foregroundColor: palette.primary,
+                .paragraphStyle: para
+            ]))
+        }
+        return out
+    }
+
+    /// Revisit-excerpt attribution: title and author step back to a restrained
+    /// source line, followed by translator and excerpt season metadata.
+    static func buildRevisitExcerptSource(
+        poem: NormalizedPoem,
+        settings: AppSettings,
+        palette: Palette,
+        centered: Bool
+    ) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let sourcePara = NSMutableParagraphStyle()
+        sourcePara.alignment = centered ? .center : .left
+        sourcePara.lineHeightMultiple = 1.25
+        sourcePara.paragraphSpacing = 3
+        let sourceSize = CGFloat(max(12.0, settings.fontSize * 0.72))
+        let sourceFont = settings.importedFont(size: sourceSize) ?? chineseBodyFont(style: settings.fontStyle, size: sourceSize)
+        let attribution = localized("《%@》 · %@", poem.title, poem.author)
+        out.append(NSAttributedString(string: attribution, attributes: [
+            .font: sourceFont,
+            .foregroundColor: palette.secondary,
+            .paragraphStyle: sourcePara
+        ]))
+        let metaText = poem.era.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !metaText.isEmpty {
+            let metaPara = NSMutableParagraphStyle()
+            metaPara.alignment = centered ? .center : .left
+            metaPara.lineHeightMultiple = 1.2
+            let metaSize = CGFloat(max(10.5, settings.fontSize * 0.64))
+            let metaFont = settings.importedFont(size: metaSize) ?? chineseBodyFont(style: settings.fontStyle, size: metaSize)
+            out.append(NSAttributedString(string: "\n" + metaText, attributes: [
+                .font: metaFont,
+                .foregroundColor: palette.secondary.withAlphaComponent(0.78),
+                .paragraphStyle: metaPara
+            ]))
+        }
         return out
     }
 

@@ -11,6 +11,7 @@ enum InterfaceLanguageOption: String, CaseIterable {
 enum InterfaceLanguage {
     private static let appleLanguagesKey = "AppleLanguages"
 
+    #if POEMENT_SELF_TESTS
     private static var testingStatePath: String? {
         ProcessInfo.processInfo.environment["POEMENT_TEST_LANGUAGE_STATE"]
     }
@@ -22,22 +23,26 @@ enum InterfaceLanguage {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
     }
+    #endif
 
     /// Existing macOS per-app language overrides live in the app's own
     /// `AppleLanguages` preference.  New installs have no such override.
     static func appDomainAppleLanguages() -> [String]? {
+        #if POEMENT_SELF_TESTS
         if let path = testingStatePath {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let languages = object[appleLanguagesKey] as? [String] else { return nil }
             return languages
         }
+        #endif
         guard let bundleID = Bundle.main.bundleIdentifier else { return nil }
         let domain = UserDefaults.standard.persistentDomain(forName: bundleID) ?? [:]
         return domain[appleLanguagesKey] as? [String]
     }
 
     static func setAppDomainAppleLanguages(_ languages: [String]?) {
+        #if POEMENT_SELF_TESTS
         if let path = testingStatePath {
             var object: [String: Any] = [:]
             if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
@@ -54,6 +59,7 @@ enum InterfaceLanguage {
             }
             return
         }
+        #endif
         let defaults = UserDefaults.standard
         if let languages {
             defaults.set(languages, forKey: appleLanguagesKey)
@@ -65,7 +71,9 @@ enum InterfaceLanguage {
     /// System language means the global/argument preference, never an old
     /// per-app override left in Poement's domain.
     static func systemAppleLanguages() -> [String] {
+        #if POEMENT_SELF_TESTS
         if let testingSystemLanguages { return testingSystemLanguages }
+        #endif
         let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         if let languages = arguments[appleLanguagesKey] as? [String], !languages.isEmpty {
             return languages

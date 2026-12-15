@@ -24,7 +24,7 @@
 - 字体验证：
   - Songti SC、Kaiti SC、STSong、STKaiti 直接包含 U+21C70 字形。
   - PingFang SC 不含该字形，CoreText 会回退到 PingFang HK；实际横排、竖排渲染均产生非空像素。
-  - 验证图：`docs/images/library-glyph-21c70.png`。
+  - 验证图：`docs/images/archive/library-glyph-21c70.png`。
 - 状态：**已修正**。仍建议后续以影印本或权威校注本复核该俗字。
 
 ### 2. 郑畋《马嵬坡》

@@ -16,7 +16,7 @@
 # with "FOREGROUND-MOUSE-TEST BLOCKED" instead of claiming success.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SRC_APP="${POEMENT_APP:-$ROOT/build/Poement.app}"
+SRC_APP="${POEMENT_APP:-$ROOT/build-test/Poement-Test.app}"
 OUT_DIR="${1:-}"
 TMP="$(mktemp -d)"
 RANDOM_ID="com.piankeshi.desktop.rc4test.fg.$(uuidgen | tr '[:upper:]' '[:lower:]' | tr -d '-')"
@@ -34,7 +34,7 @@ if [[ ! -d "$SRC_APP" ]]; then echo "ERROR: app not found: $SRC_APP" >&2; exit 1
 cp -R "$SRC_APP" "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $RANDOM_ID" "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1
-mkdir -p "$FIX" "$TMP/home" "$SHOTS" "$TMP/logs"
+mkdir -p "$FIX" "$TMP/home" "$SHOTS" "$TMP/logs" "$TMP/guard-state" "$TMP/guard-legacy"
 printf '{"AppleLanguages":["zh-Hans"]}\n' > "$STATE"
 python3 - "$FIX" <<'PY'
 import json, os, sys
@@ -225,7 +225,7 @@ run_mode() {
         --env POEMENT_TEST_LANGUAGE_STATE="$STATE" \
         --env POEMENT_TEST_SYSTEM_LANGUAGES=zh-Hans \
         -o "$log" --stderr "$err" \
-        -a "$APP" --args --ui-acceptance-test "$SHOTS"
+        -a "$APP" --args --ui-acceptance-test "$SHOTS" --app-support-dir "$TMP/guard-state" --legacy-library-dir "$TMP/guard-legacy"
     if ! python3 "$TMP/driver.py" "$log" "$TMP/fg_event" "$mode"; then
         echo "--- stdout ($mode) ---" >&2; cat "$log" 2>/dev/null >&2 || true
         echo "--- stderr ($mode) ---" >&2; cat "$err" 2>/dev/null >&2 || true

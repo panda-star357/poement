@@ -1903,6 +1903,14 @@ func runManagementTest() -> Int32 {
             return failure
         }
 
+        if let failure = runUI171Tests(root: tmp, settings: settings) {
+            return failure
+        }
+
+        if let failure = runDesktopSelectionTests(root: tmp, settings: settings) {
+            return failure
+        }
+
         guard mgmtAssert(publicHash(tmp) == fixture.publicHash, "management operations modified public-poems.json") else { return 1 }
 
         print("MANAGEMENT-TEST PASS")
@@ -3179,6 +3187,928 @@ private func runForegroundMouseAcceptanceTest(mode: String, outputDir: String) -
     fail("unknown foreground mode")
 }
 
+
+// MARK: - 1.7.1 Quiet Reading UI regression tests
+
+private func ui171Excerpt(
+    id: String,
+    text: String,
+    title: String,
+    author: String,
+    language: String = "zh",
+    textType: ExcerptTextType = .original,
+    translator: String? = nil,
+    createdAt: String = "2026-12-01T08:00:00Z"
+) -> PoemExcerpt {
+    PoemExcerpt(
+        id: id,
+        createdAt: ISO8601DateFormatter().date(from: createdAt) ?? Date(timeIntervalSince1970: 1_800_000_000),
+        poemKey: "private:ui171-source",
+        poemOrigin: "private",
+        poemID: "ui171-source",
+        title: title,
+        author: author,
+        originalTitle: nil,
+        originalAuthor: nil,
+        text: text,
+        textType: textType,
+        language: language,
+        translator: translator,
+        sourceCollection: nil,
+        sourceNumber: nil,
+        sourceTextSnapshot: nil,
+        translationSnapshot: nil,
+        sourceIdentityFingerprint: nil,
+        sourceFingerprint: nil,
+        sourceDetached: nil
+    )
+}
+
+private func ui171SrgbMatches(_ color: NSColor?, _ expected: NSColor, tolerance: CGFloat = 0.004) -> Bool {
+    guard let a = color?.usingColorSpace(.sRGB), let b = expected.usingColorSpace(.sRGB) else { return false }
+    return abs(a.redComponent - b.redComponent) <= tolerance
+        && abs(a.greenComponent - b.greenComponent) <= tolerance
+        && abs(a.blueComponent - b.blueComponent) <= tolerance
+        && abs(a.alphaComponent - b.alphaComponent) <= tolerance
+}
+
+private func ui171Contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
+    func channel(_ v: CGFloat) -> CGFloat {
+        v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+    func luminance(_ color: NSColor) -> CGFloat {
+        guard let c = color.usingColorSpace(.sRGB) else { return 0 }
+        return 0.2126 * channel(c.redComponent) + 0.7152 * channel(c.greenComponent) + 0.0722 * channel(c.blueComponent)
+    }
+    let la = luminance(a), lb = luminance(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+}
+
+private func runUI171Tests(root: URL, settings: AppSettings) -> Int32? {
+    let fm = FileManager.default
+    do {
+        // ---------- 1. Revisit excerpt display layer ----------
+        var paper = settings
+        paper.followSystemAppearance = false
+        paper.visualTheme = .warmPaper
+        paper.paused = true
+        paper.fontSize = 18
+        paper.titleFontSize = 20
+        paper.classicalLayoutMode = .left
+        let palette = PoemAttributedBuilder.palette(for: paper, isSystemDark: false)
+
+        let rawZh = "  床前明月光，\n疑是地上霜。  \n\n举头望明月，\n低头思故乡。 "
+        let exZh = ui171Excerpt(id: "ui171-zh", text: rawZh, title: "静夜思", author: "李白")
+        let displayZh = ExcerptDisplayBuilder.poem(for: exZh)
+        let quoteAttr = PoemAttributedBuilder.buildRevisitExcerptQuote(
+            text: rawZh, language: "zh", settings: paper, palette: palette, centered: false
+        )
+        guard mgmtAssert(quoteAttr.string == rawZh, "revisit quote altered snapshot punctuation/newlines/whitespace"),
+              let quoteFont = quoteAttr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
+              mgmtAssert(quoteFont.pointSize == CGFloat(paper.fontSize) + 2.0, "revisit quote is not the visual center size"),
+              mgmtAssert(ui171SrgbMatches(quoteAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, palette.primary), "revisit quote color") else { return 1 }
+        let zhSourceAttr = PoemAttributedBuilder.buildRevisitExcerptSource(poem: displayZh, settings: paper, palette: palette, centered: false)
+        let zhSourceText = zhSourceAttr.string
+        guard mgmtAssert(zhSourceText.contains("静夜思") && zhSourceText.contains("李白"), "revisit source missing title/author: \(zhSourceText)"),
+              mgmtAssert(zhSourceText.contains(ExcerptDateFormatter.excerptedLabel(for: exZh.createdAt)), "revisit source missing season: \(zhSourceText)"),
+              let sourceFont = zhSourceAttr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
+              mgmtAssert(sourceFont.pointSize < quoteFont.pointSize, "revisit source is not subordinate to quote"),
+              mgmtAssert(!zhSourceText.contains("“") && !zhSourceText.contains("”") && !rawZh.hasPrefix("“"), "revisit quotation marks were added") else { return 1 }
+
+        let window = DesktopPoemWindow()
+        window.render(
+            poem: displayZh, isFavorite: false, canGoPrevious: true, warnings: [],
+            settings: paper, isNewPoem: true, pinNote: localized("偶遇旧摘")
+        )
+        guard mgmtAssert(window.testingHeaderView.isHidden, "revisit excerpt still renders a large poem title header"),
+              mgmtAssert(!window.testingExcerptSourceView.isHidden, "revisit excerpt source view missing"),
+              mgmtAssert((window.testingBodyView.accessibilityValue() as? String) == rawZh, "rendered revisit excerpt is not verbatim"),
+              mgmtAssert((window.testingExcerptSourceView.accessibilityValue() as? String)?.contains("静夜思") == true, "rendered revisit source missing title"),
+              mgmtAssert(window.testingBodyView.accessibilityLabel() == localized("旧摘正文"), "revisit body accessibility label"),
+              mgmtAssert(window.testingExcerptSourceView.accessibilityLabel() == localized("旧摘出处"), "revisit source accessibility label"),
+              mgmtAssert(!window.testingDividerView.isHidden, "revisit divider hidden"),
+              mgmtAssert(window.testingExcerptSourceView.frame.maxY <= window.testingScrollContainerFrame.minY + 0.5, "revisit source overlaps quote viewport"),
+              mgmtAssert(window.testingRootContainerBounds.contains(window.testingSealBadgeFrame), "seal clipped outside card") else { return 1 }
+
+        // English, translation + translator, parallel, short, long title, long text.
+        let rawEn = "  Hope is the thing with feathers\nThat perches in the soul  \n"
+        let enExcerpt = ui171Excerpt(id: "ui171-en", text: rawEn, title: "Hope is the thing with feathers", author: "Emily Dickinson", language: "en", createdAt: "2026-06-15T08:00:00Z")
+        let enDisplay = ExcerptDisplayBuilder.poem(for: enExcerpt)
+        window.render(poem: enDisplay, isFavorite: false, canGoPrevious: true, warnings: [], settings: paper, isNewPoem: true, pinNote: localized("偶遇旧摘"))
+        let enSource = window.testingExcerptSourceView.accessibilityValue() as? String ?? ""
+        guard mgmtAssert((window.testingBodyView.accessibilityValue() as? String) == rawEn, "English revisit excerpt not verbatim"),
+              mgmtAssert(enSource.contains("Emily Dickinson") && enSource.contains(ExcerptDateFormatter.excerptedLabel(for: enExcerpt.createdAt)), "English revisit source missing season: \(enSource)"),
+              mgmtAssert(!enSource.contains(localized("译者 · %@", "x")), "English revisit source unexpectedly has translator") else { return 1 }
+
+        let rawTranslation = "   床前明月光，\n疑是地上霜。  "
+        let transExcerpt = ui171Excerpt(id: "ui171-trans", text: rawTranslation, title: "静夜思", author: "李白", language: "zh", textType: .translation, translator: "译者示例", createdAt: "2026-03-01T08:00:00Z")
+        let transDisplay = ExcerptDisplayBuilder.poem(for: transExcerpt)
+        let transSourceAttr = PoemAttributedBuilder.buildRevisitExcerptSource(poem: transDisplay, settings: paper, palette: palette, centered: false)
+        guard mgmtAssert(transSourceAttr.string.contains(localized("译者 · %@", "译者示例")), "revisit source missing translator: \(transSourceAttr.string)"),
+              mgmtAssert(transSourceAttr.string.contains(ExcerptDateFormatter.excerptedLabel(for: transExcerpt.createdAt)), "revisit source missing translator season"),
+              mgmtAssert(transSourceAttr.string.contains("静夜思") && transSourceAttr.string.contains("李白"), "revisit source missing attribution with translator") else { return 1 }
+        window.render(poem: transDisplay, isFavorite: false, canGoPrevious: true, warnings: [], settings: paper, isNewPoem: true, pinNote: localized("偶遇旧摘"))
+        guard mgmtAssert((window.testingBodyView.accessibilityValue() as? String) == rawTranslation, "translation revisit excerpt not verbatim") else { return 1 }
+
+        let rawParallel = "春眠不觉晓\nSpring sleeps, unknowing\n处处闻啼鸟\nBirds sing everywhere"
+        let parallelExcerpt = ui171Excerpt(id: "ui171-parallel", text: rawParallel, title: "春晓", author: "孟浩然", language: "zh", textType: .parallel, translator: nil, createdAt: "2026-09-01T08:00:00Z")
+        window.render(poem: ExcerptDisplayBuilder.poem(for: parallelExcerpt), isFavorite: false, canGoPrevious: true, warnings: [], settings: paper, isNewPoem: true, pinNote: localized("偶遇旧摘"))
+        guard mgmtAssert((window.testingBodyView.accessibilityValue() as? String) == rawParallel, "parallel revisit excerpt not verbatim") else { return 1 }
+
+        let rawShort = "   短。  "
+        let shortExcerpt = ui171Excerpt(id: "ui171-short", text: rawShort, title: "短句", author: "佚名")
+        window.render(poem: ExcerptDisplayBuilder.poem(for: shortExcerpt), isFavorite: false, canGoPrevious: true, warnings: [], settings: paper, isNewPoem: true, pinNote: localized("偶遇旧摘"))
+        guard mgmtAssert((window.testingBodyView.accessibilityValue() as? String) == rawShort, "short revisit excerpt not verbatim"),
+              mgmtAssert(!window.testingExcerptSourceView.isHidden && window.frame.height > 90, "short revisit excerpt collapsed") else { return 1 }
+
+        let longTitle = String(repeating: "长题", count: 24) + "终"
+        let longTitleExcerpt = ui171Excerpt(id: "ui171-longtitle", text: "一行摘句。", title: longTitle, author: "长题作者")
+        window.render(poem: ExcerptDisplayBuilder.poem(for: longTitleExcerpt), isFavorite: false, canGoPrevious: true, warnings: [], settings: paper, isNewPoem: true, pinNote: localized("偶遇旧摘"))
+        let longTitleSource = window.testingExcerptSourceView.accessibilityValue() as? String ?? ""
+        guard mgmtAssert(longTitleSource.contains(longTitle), "long revisit title was truncated"),
+              mgmtAssert(window.testingExcerptSourceView.frame.height > 24, "long revisit title did not wrap to multiple lines") else { return 1 }
+
+        let longText = (1...90).map { "第\($0)行，清夜无尘，月色如银，长句用于验证滚动与不截断。" }.joined(separator: "\n")
+        let longExcerpt = ui171Excerpt(id: "ui171-long", text: longText, title: "长摘句", author: "长诗作者")
+        var scrollSettings = paper
+        scrollSettings.longPoemMode = .excerpt
+        window.render(poem: ExcerptDisplayBuilder.poem(for: longExcerpt), isFavorite: false, canGoPrevious: true, warnings: [], settings: scrollSettings, isNewPoem: true, pinNote: localized("偶遇旧摘"))
+        guard mgmtAssert(window.testingIsScrollableBody, "long revisit excerpt is not scrollable"),
+              mgmtAssert((window.testingBodyView.accessibilityValue() as? String) == longText, "long revisit excerpt truncated"),
+              mgmtAssert(window.testingBodyView.frame.height > window.testingScrollContainerFrame.height, "long revisit body is not taller than viewport"),
+              mgmtAssert(window.testingBodyScrollView.hasVerticalScroller && window.testingBodyScrollView.autohidesScrollers, "desktop body scroll settings") else { return 1 }
+        let maxY = max(0, window.testingBodyView.frame.height - window.testingScrollContainerFrame.height)
+        window.testingBodyScrollView.contentView.scroll(to: NSPoint(x: 0, y: maxY))
+        window.testingBodyScrollView.reflectScrolledClipView(window.testingBodyScrollView.contentView)
+        guard mgmtAssert(window.testingBodyScrollView.contentView.bounds.origin.y > 0, "long revisit excerpt cannot scroll") else { return 1 }
+
+        // Ordinary poem card remains unchanged.
+        guard let bundledDir = LibraryStore.bundledLibraryDirectory() else { return mgmtFail("ui171: bundled library missing") }
+        let bundledPoems = try LibraryStore.loadLibrary(from: bundledDir.appendingPathComponent("public-poems.json"), origin: .publicLib)
+        guard let normalPoem = bundledPoems.first(where: { $0.id == "li-bai-jing-ye-si" }) else { return mgmtFail("ui171: normal poem missing") }
+        paper.longPoemMode = .scroll
+        window.render(poem: normalPoem, isFavorite: false, canGoPrevious: true, warnings: [], settings: paper, isNewPoem: true, pinNote: nil)
+        guard mgmtAssert(!window.testingHeaderView.isHidden, "ordinary card header hidden"),
+              mgmtAssert(window.testingExcerptSourceView.isHidden, "ordinary card shows excerpt source view"),
+              mgmtAssert((window.testingHeaderView.accessibilityValue() as? String)?.contains("静夜思") == true, "ordinary card header changed"),
+              mgmtAssert((window.testingBodyView.accessibilityValue() as? String)?.contains("床前明月光") == true, "ordinary card body changed"),
+              mgmtAssert(!window.testingIsScrollableBody, "short ordinary card became scrollable") else { return 1 }
+
+        // Excerpt detail metadata must not repeat the large title; default keeps title for source views.
+        let metaWith = ExcerptDisplayBuilder.metaText(for: exZh)
+        let metaWithout = ExcerptDisplayBuilder.metaText(for: exZh, includeTitle: false)
+        guard mgmtAssert(metaWith.contains("静夜思"), "metaText default lost title"),
+              mgmtAssert(metaWithout.contains("李白") && metaWithout.contains(ExcerptDateFormatter.excerptedLabel(for: exZh.createdAt)), "metaText without title lost author/season"),
+              mgmtAssert(!metaWithout.contains("静夜思"), "metaText without title still repeats title") else { return 1 }
+
+        // ---------- 2. Scrollbars: autohide in full reader and browser reader ----------
+        let shortPanel = FullPoemReaderPanel()
+        shortPanel.showPoem(normalPoem, isFavorite: false, settings: paper, activateApp: false)
+        shortPanel.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        guard mgmtAssert(shortPanel.testingScrollView.autohidesScrollers && shortPanel.testingScrollView.hasVerticalScroller, "full reader scroll settings"),
+              mgmtAssert(shortPanel.testingScrollView.contentView.documentRect.height <= shortPanel.testingScrollView.contentView.bounds.height + 2, "full reader short poem has extra scroll track: doc=\(shortPanel.testingScrollView.contentView.documentRect.height) clip=\(shortPanel.testingScrollView.contentView.bounds.height)"),
+              mgmtAssert(shortPanel.testingTextView.isSelectable && !shortPanel.testingTextView.isEditable, "full reader selection settings") else { return 1 }
+        let longPoem = NormalizedPoem(
+            key: "public:ui171-long-poem", id: "ui171-long-poem", origin: .publicLib,
+            group: .modernChinese, language: "zh", title: "长诗", author: "测试作者",
+            titleZh: "长诗", authorZh: "测试作者", era: "现代", text: longText, translation: "",
+            parallelLines: nil, tags: [], defaultFavorite: false, source: nil, translationCredit: nil,
+            translationSource: nil, sourceCollection: nil, sourceNumber: nil
+        )
+        shortPanel.showPoem(longPoem, isFavorite: false, settings: paper, activateApp: false)
+        shortPanel.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        let longDocHeight = shortPanel.testingScrollView.contentView.documentRect.height
+        let longClipHeight = shortPanel.testingScrollView.contentView.bounds.height
+        guard mgmtAssert(longDocHeight > longClipHeight, "full reader long poem not scrollable: doc=\(longDocHeight) clip=\(longClipHeight)"),
+              mgmtAssert(shortPanel.testingScrollView.autohidesScrollers, "full reader long poem autohide") else { return 1 }
+        shortPanel.testingScrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, longDocHeight - longClipHeight)))
+        shortPanel.testingScrollView.reflectScrolledClipView(shortPanel.testingScrollView.contentView)
+        guard mgmtAssert(shortPanel.testingScrollView.contentView.bounds.origin.y > 0, "full reader long poem did not scroll") else { return 1 }
+        // Back to short: document fits again (no leftover track).
+        shortPanel.showPoem(normalPoem, isFavorite: false, settings: paper, activateApp: false)
+        shortPanel.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        guard mgmtAssert(shortPanel.testingScrollView.contentView.documentRect.height <= shortPanel.testingScrollView.contentView.bounds.height + 2, "full reader short poem left a scroll track after long poem") else { return 1 }
+        // Full reader native button feedback.
+        var panelFav = false
+        shortPanel.onToggleFavorite = { _ in panelFav.toggle(); return panelFav }
+        var panelCopied = false
+        shortPanel.onCopy = { _ in panelCopied = true }
+        shortPanel.showPoem(normalPoem, isFavorite: false, settings: paper, activateApp: false)
+        guard mgmtAssert(shortPanel.testingFavButton.image != nil && shortPanel.testingFavButton.image?.isTemplate == true, "full reader favorite icon missing"),
+              mgmtAssert(shortPanel.testingFavButton.title == localized("收藏"), "full reader favorite title"),
+              mgmtAssert(shortPanel.testingCopyButton.image != nil && shortPanel.testingCopyButton.title == localized("复制全文"), "full reader copy icon/title") else { return 1 }
+        shortPanel.testingFavButton.performClick(nil)
+        guard mgmtAssert(panelFav && shortPanel.testingFavButton.title == localized("已收藏"), "full reader favorite feedback title: \(shortPanel.testingFavButton.title)"),
+              mgmtAssert(shortPanel.testingFavButton.toolTip == localized("取消收藏") && shortPanel.testingFavButton.image?.isTemplate == true, "full reader favorite feedback icon/label") else { return 1 }
+        shortPanel.testingCopyButton.performClick(nil)
+        guard mgmtAssert(panelCopied && shortPanel.testingCopyButton.title == localized("已复制"), "full reader copy feedback title: \(shortPanel.testingCopyButton.title)"),
+              mgmtAssert(shortPanel.testingCopyButton.image != nil && shortPanel.testingCopyButton.image?.isTemplate == true, "full reader copy checkmark missing") else { return 1 }
+        RunLoop.current.run(until: Date().addingTimeInterval(1.15))
+        guard mgmtAssert(shortPanel.testingCopyButton.title == localized("复制全文"), "full reader copy feedback did not reset") else { return 1 }
+        shortPanel.close()
+
+        // ---------- 3. Symbols, heart colors and browser feedback ----------
+        let sectionExpectations: [(LibraryBrowserWindowController.SidebarSection, String)] = [
+            (.excerpts, "text.quote"), (.modernChinese, "book.pages"), (.excluded, "pause.circle")
+        ]
+        for (section, expected) in sectionExpectations {
+            guard mgmtAssert(section.symbolName == expected, "sidebar symbol for \(section) is \(section.symbolName), expected \(expected)"),
+                  mgmtAssert(section.symbolCandidates.first == expected, "sidebar candidates for \(section)"),
+                  let image = PoementVisuals.symbol(section.symbolCandidates, accessibilityDescription: section.title, pointSize: 12.5, weight: .regular),
+                  mgmtAssert(image.isTemplate, "sidebar symbol for \(section) not template") else { return 1 }
+        }
+        guard mgmtAssert(PoementVisuals.symbol(["ui171.definitely.missing"], accessibilityDescription: "x") == nil, "missing symbol should degrade to nil"),
+              mgmtAssert(PoementVisuals.symbol(["ui171.definitely.missing", "book.closed"], accessibilityDescription: "x") != nil, "symbol fallback failed") else { return 1 }
+
+        let expectedLight = NSColor(srgbRed: 184.0 / 255.0, green: 59.0 / 255.0, blue: 42.0 / 255.0, alpha: 1.0)
+        let expectedDark = NSColor(srgbRed: 198.0 / 255.0, green: 107.0 / 255.0, blue: 87.0 / 255.0, alpha: 1.0)
+        guard mgmtAssert(ui171SrgbMatches(PoementVisuals.heartLight, expectedLight), "heart light color mismatch"),
+              mgmtAssert(ui171SrgbMatches(PoementVisuals.heartDark, expectedDark), "heart dark color mismatch"),
+              mgmtAssert(ui171SrgbMatches(PoementVisuals.heartColor(for: NSAppearance(named: .aqua)!), expectedLight), "light appearance heart mismatch"),
+              mgmtAssert(ui171SrgbMatches(PoementVisuals.heartColor(for: NSAppearance(named: .darkAqua)!), expectedDark), "dark appearance heart mismatch") else { return 1 }
+        for theme in VisualTheme.allCases {
+            var themeSettings = paper
+            themeSettings.followSystemAppearance = false
+            themeSettings.visualTheme = theme
+            themeSettings.textColorHex = theme == .nightInk ? "#fffdf7" : "#26231F"
+            let p = PoemAttributedBuilder.palette(for: themeSettings, isSystemDark: false)
+            let expected = theme == .nightInk ? expectedDark : expectedLight
+            guard mgmtAssert(ui171SrgbMatches(p.heartColor, expected), "heart color for theme \(theme) mismatch") else { return 1 }
+        }
+        // Measured contrast checks for the reference heart colors on solid theme cards.
+        let warmBg = NSColor(srgbRed: 247.0 / 255.0, green: 243.0 / 255.0, blue: 233.0 / 255.0, alpha: 1.0)
+        let moonBg = NSColor(srgbRed: 238.0 / 255.0, green: 242.0 / 255.0, blue: 242.0 / 255.0, alpha: 1.0)
+        let celadonBg = NSColor(srgbRed: 220.0 / 255.0, green: 232.0 / 255.0, blue: 227.0 / 255.0, alpha: 1.0)
+        let nightBg = NSColor(srgbRed: 34.0 / 255.0, green: 38.0 / 255.0, blue: 39.0 / 255.0, alpha: 1.0)
+        print(String(format: "UI171-CONTRAST heartLight/warmPaper=%.2f moonWhite=%.2f celadon=%.2f heartDark/nightInk=%.2f",
+                     ui171Contrast(expectedLight, warmBg), ui171Contrast(expectedLight, moonBg),
+                     ui171Contrast(expectedLight, celadonBg), ui171Contrast(expectedDark, nightBg)))
+        guard mgmtAssert(ui171Contrast(expectedLight, warmBg) >= 4.5, "light heart contrast on warm paper"),
+              mgmtAssert(ui171Contrast(expectedLight, moonBg) >= 4.5, "light heart contrast on moon white"),
+              mgmtAssert(ui171Contrast(expectedLight, celadonBg) >= 4.0, "light heart contrast on celadon"),
+              mgmtAssert(ui171Contrast(expectedDark, nightBg) >= 3.0, "dark heart contrast on night ink") else { return 1 }
+
+        // ---------- 4. Desktop card corners, capsule material/appearance and controls ----------
+        let dw = DesktopPoemWindow()
+        for theme in [VisualTheme.warmPaper, .frostedGlass, .nightInk] {
+            var ts = paper
+            ts.visualTheme = theme
+            ts.followSystemAppearance = false
+            ts.textColorHex = theme == .nightInk ? "#fffdf7" : "#26231F"
+            dw.render(poem: normalPoem, isFavorite: true, canGoPrevious: true, warnings: [], settings: ts, isNewPoem: true, pinNote: nil)
+            guard mgmtAssert(dw.testingGlassBackground.layer?.cornerCurve == .continuous && dw.testingGlassBackground.layer?.cornerRadius == 18, "glass card corner style changed"),
+                  mgmtAssert(dw.testingPaperBackground.layer?.cornerCurve == .continuous && dw.testingPaperBackground.layer?.cornerRadius == 16, "paper card corner style changed"),
+                  mgmtAssert(dw.testingDragOverlay.layer?.cornerCurve == .continuous && dw.testingDragOverlay.layer?.cornerRadius == 16, "drag overlay corner style changed"),
+                  mgmtAssert(dw.testingHoverCapsule.layer?.cornerCurve == .continuous && dw.testingHoverCapsule.layer?.cornerRadius == 14, "hover capsule corner style changed"),
+                  mgmtAssert(dw.testingGlassBackground.frame == dw.testingRootContainerBounds, "glass background frame changed"),
+                  mgmtAssert(dw.testingPaperBackground.frame == dw.testingRootContainerBounds, "paper background frame changed"),
+                  mgmtAssert(dw.testingRootContainerBounds.contains(dw.testingSealBadgeFrame), "seal clipped in theme \(theme)") else { return 1 }
+        }
+        let capsuleAppearance = dw.testingHoverCapsule.appearance
+        guard mgmtAssert(capsuleAppearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, "hover capsule is not forced dark"),
+              mgmtAssert(dw.testingHoverCapsule.material == .hudWindow, "hover capsule material changed"),
+              mgmtAssert(ui171SrgbMatches(dw.testingFavButton.contentTintColor, expectedDark), "capsule filled heart tint is not #C66B57"),
+              mgmtAssert(dw.testingFavButton.image != nil && dw.testingFavButton.image?.isTemplate == true, "capsule filled heart icon missing"),
+              mgmtAssert(dw.testingFavButton.toolTip == localized("取消收藏"), "capsule filled heart accessibility/tooltip") else { return 1 }
+        lp: do {
+            var varSettings = paper
+            varSettings.visualTheme = .warmPaper
+            dw.render(poem: normalPoem, isFavorite: false, canGoPrevious: true, warnings: [], settings: varSettings, isNewPoem: true, pinNote: nil)
+            guard mgmtAssert(dw.testingFavButton.toolTip == localized("收藏") && dw.testingFavButton.image != nil, "capsule unfilled heart state"),
+                  mgmtAssert(ui171SrgbMatches(dw.testingFavButton.contentTintColor, NSColor.white.withAlphaComponent(0.92)), "capsule unfilled heart tint") else { return 1 }
+            let hoverButtons = dw.testingHoverCapsule.subviews.compactMap { $0 as? NSButton }
+            guard mgmtAssert(hoverButtons.count == 4, "hover capsule button count"),
+                  mgmtAssert(hoverButtons.allSatisfy { $0.toolTip?.isEmpty == false && $0.image != nil && $0.image?.isTemplate == true }, "hover capsule button labels/icons") else { return 1 }
+            var desktopCopied = false
+            dw.onCopy = { desktopCopied = true }
+            dw.testingCopyButton.performClick(nil)
+            guard mgmtAssert(desktopCopied && dw.testingCopyButton.toolTip == localized("已复制") && dw.testingCopyButton.image != nil, "desktop copy checkmark feedback") else { return 1 }
+            RunLoop.current.run(until: Date().addingTimeInterval(1.15))
+            guard mgmtAssert(dw.testingCopyButton.toolTip == localized("复制全文") && dw.testingCopyButton.image != nil, "desktop copy feedback did not reset") else { return 1 }
+            dw.testingShowHoverCapsule(true)
+            guard mgmtAssert(dw.testingHoverCapsule.alphaValue == 1, "test hover capsule visibility") else { return 1 }
+            _ = varSettings
+        }
+
+        // ---------- 5. Browser multi-select summary, search/reload/undo/trash/excerpts ----------
+        let multiDir = root.appendingPathComponent("ui171-multi", isDirectory: true)
+        let multiFixture = try rc4WriteFixture(multiDir)
+        LibraryStore.libraryDirectoryOverride = multiDir
+        var multiSettings = settings
+        multiSettings.paused = true
+        let mEngine = RotationEngine(settings: multiSettings, libraryDir: multiDir, persistChanges: true)
+        mEngine.reloadLibraries(advanceIfNeeded: false)
+        defer { mEngine.stop() }
+        guard let pubOneP = mEngine.poemsByKey["public:pub-one"],
+              let pubTwoP = mEngine.poemsByKey["public:pub-two"],
+              let pubThreeP = mEngine.poemsByKey["public:pub-three"],
+              let privFavP = mEngine.poemsByKey["private:priv-fav"] else { return mgmtFail("ui171 multi fixture keys missing") }
+        let mBrowser = LibraryBrowserWindowController(engine: mEngine)
+        mBrowser.present()
+        mBrowser.window?.setContentSize(NSSize(width: 1040, height: 660))
+        mBrowser.window?.orderFrontRegardless()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        var mToggled: [String] = []
+        mBrowser.onToggleFavorite = { poem in
+            let next = !mEngine.isFavorite(poem)
+            _ = mEngine.setFavorite(poem, isFavorite: next)
+            mToggled.append(poem.key)
+            return next
+        }
+        var copiedPoemKey = ""
+        mBrowser.onCopyPoem = { copiedPoemKey = $0.key }
+        mBrowser.selectSectionForTesting(.all)
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive && !mBrowser.testingActionBarHidden, "single/all initial browser state") else { return 1 }
+        // Reader scroll settings + short poem no extra track.
+        guard mgmtAssert(mBrowser.testingReaderScrollView.autohidesScrollers && mBrowser.testingReaderScrollView.hasVerticalScroller, "browser reader scroll settings") else { return 1 }
+        mBrowser.testingSelectPoemKeys([pubTwoP.key, pubThreeP.key])
+        guard mgmtAssert(mBrowser.testingIsMultiSelectActive, "two selected did not enter multi-select summary"),
+              mgmtAssert(mBrowser.testingMultiSelectTitle == localized("已选中 %@ 首诗歌", "2"), "multi-select title: \(mBrowser.testingMultiSelectTitle)"),
+              mgmtAssert(mBrowser.testingMultiSelectSubtitle == localized("右键可批量管理"), "multi-select subtitle: \(mBrowser.testingMultiSelectSubtitle)"),
+              mgmtAssert(mBrowser.testingActionBarHidden && mBrowser.testingReaderTitleHidden && mBrowser.testingReaderScrollHidden, "single-poem buttons/text not hidden in multi-select"),
+              mgmtAssert(!mBrowser.testingMultiSelectContainerHidden, "multi-select summary hidden"),
+              mgmtAssert(mBrowser.testingSelectedPoem == nil, "multi-select left a stale single selected poem"),
+              mgmtAssert(mBrowser.testingSelectedPoemKeys == [pubTwoP.key, pubThreeP.key].sorted(), "multi-select selection keys") else { return 1 }
+        mBrowser.testingSelectPoemKeys([pubOneP.key, pubTwoP.key, pubThreeP.key])
+        guard mgmtAssert(mBrowser.testingIsMultiSelectActive && mBrowser.testingMultiSelectTitle == localized("已选中 %@ 首诗歌", "3"), "three selected summary count") else { return 1 }
+        // Back to single.
+        mBrowser.testingSelectPoemKeys([pubTwoP.key])
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive, "single selection did not leave multi summary"),
+              mgmtAssert(!mBrowser.testingActionBarHidden && !mBrowser.testingReaderTitleHidden && !mBrowser.testingReaderScrollHidden && mBrowser.testingMultiSelectContainerHidden, "single selection did not restore reader/actions"),
+              mgmtAssert(mBrowser.testingSelectedPoem?.key == pubTwoP.key, "single selection not restored"),
+              mgmtAssert(mBrowser.testingMultiSelectTitle.isEmpty && mBrowser.testingMultiSelectSubtitle.isEmpty, "stale multi summary text"),
+              mgmtAssert(mBrowser.testingFavButton.isEnabled && !mBrowser.testingFavButton.isHidden, "single favorite button not restored"),
+              mgmtAssert(mBrowser.testingCopyButton.isEnabled, "single copy button not restored"),
+              mgmtAssert((mBrowser.testingReaderTextView.string).contains("公版二正文"), "single reader text not restored") else { return 1 }
+        // Native favorite/copy feedback in browser.
+        let beforeFavImage = mBrowser.testingFavButton.image
+        mBrowser.testingFavButton.performClick(nil)
+        guard mgmtAssert(mBrowser.testingFavButton.title == localized("已收藏"), "browser favorite feedback title: \(mBrowser.testingFavButton.title)"),
+              mgmtAssert(mBrowser.testingFavButton.toolTip == localized("取消收藏") && mBrowser.testingFavButton.image != nil && mBrowser.testingFavButton.image?.isTemplate == true, "browser favorite feedback icon/label"),
+              mgmtAssert(beforeFavImage != nil && mBrowser.testingFavButton.image != beforeFavImage, "browser favorite icon did not switch to heart.fill"),
+              mgmtAssert(mToggled.last == pubTwoP.key, "browser favorite callback not invoked") else { return 1 }
+        mBrowser.testingFavButton.performClick(nil)
+        guard mgmtAssert(mBrowser.testingFavButton.title == localized("收藏"), "browser unfavorite title") else { return 1 }
+        mBrowser.testingCopyButton.performClick(nil)
+        guard mgmtAssert(copiedPoemKey == pubTwoP.key && mBrowser.testingCopyButton.title == localized("已复制"), "browser copy feedback title: \(mBrowser.testingCopyButton.title)"),
+              mgmtAssert(mBrowser.testingCopyButton.image != nil && mBrowser.testingCopyButton.image?.isTemplate == true && mBrowser.testingCopyButton.toolTip == localized("已复制"), "browser copy checkmark missing") else { return 1 }
+        RunLoop.current.run(until: Date().addingTimeInterval(1.15))
+        guard mgmtAssert(mBrowser.testingCopyButton.title == localized("复制"), "browser copy feedback did not reset: \(mBrowser.testingCopyButton.title)") else { return 1 }
+        // Empty selection.
+        mBrowser.testingSelectPoemKeys([])
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive && mBrowser.testingMultiSelectContainerHidden, "empty selection left multi summary"),
+              mgmtAssert(mBrowser.testingSelectedPoem == nil, "empty selection kept selected poem"),
+              mgmtAssert(!mBrowser.testingCopyButton.isEnabled, "empty selection left copy enabled"),
+              mgmtAssert(!mBrowser.testingFavButton.isEnabled, "empty selection left favorite enabled"),
+              mgmtAssert(mBrowser.testingActionBarHidden == false, "empty selection hid action bar"),
+              mgmtAssert(mBrowser.testingReaderTitleText == localized("无匹配结果"), "empty selection title: \(mBrowser.testingReaderTitleText)") else { return 1 }
+        // Two selected again, then search narrows / empties / reloads.
+        mBrowser.selectSectionForTesting(.all)
+        mBrowser.testingSelectPoemKeys([pubTwoP.key, pubThreeP.key])
+        guard mgmtAssert(mBrowser.testingIsMultiSelectActive, "setup multi before search") else { return 1 }
+        mBrowser.selectSectionForTesting(.all, search: "公版二")
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive && mBrowser.testingMultiSelectContainerHidden, "search left multi summary"),
+              mgmtAssert(mBrowser.testingSelectedPoem?.key == pubTwoP.key, "search single selected poem: \(String(describing: mBrowser.testingSelectedPoem?.key))") else { return 1 }
+        mBrowser.selectSectionForTesting(.all, search: "完全不存在的检索词")
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive && mBrowser.testingSelectedPoem == nil && !mBrowser.testingCopyButton.isEnabled, "empty search result state") else { return 1 }
+        mBrowser.selectSectionForTesting(.all)
+        mBrowser.testingSelectPoemKeys([pubTwoP.key, pubThreeP.key])
+        mBrowser.refreshData(preserveSelection: true)
+        guard mgmtAssert(mBrowser.testingIsMultiSelectActive && mBrowser.testingMultiSelectTitle == localized("已选中 %@ 首诗歌", "2"), "reload with preserved multi selection") else { return 1 }
+        mBrowser.refreshData(preserveSelection: false)
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive && mBrowser.testingSelectedPoem != nil && mBrowser.testingMultiSelectContainerHidden, "reload without preserved selection did not restore single reader") else { return 1 }
+        // Cross-category switching.
+        mBrowser.selectSectionForTesting(.all)
+        mBrowser.testingSelectPoemKeys([pubTwoP.key, pubThreeP.key])
+        guard mgmtAssert(mBrowser.testingIsMultiSelectActive, "setup multi before cross-category") else { return 1 }
+        mBrowser.selectSectionForTesting(.foreign)
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive && mBrowser.testingMultiSelectContainerHidden, "cross-category left multi summary") else { return 1 }
+        mBrowser.selectSectionForTesting(.favorites)
+        mBrowser.testingSelectPoemKeys([pubOneP.key, privFavP.key])
+        guard mgmtAssert(mBrowser.testingIsMultiSelectActive && mBrowser.testingMultiSelectTitle == localized("已选中 %@ 首诗歌", "2"), "favorites multi summary") else { return 1 }
+        mBrowser.selectSectionForTesting(.classical)
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive && mBrowser.testingMultiSelectContainerHidden, "favorites->classical left multi summary") else { return 1 }
+        // Multi-select batch action and undo; summary stays while selection is preserved, then restores.
+        mBrowser.selectSectionForTesting(.all)
+        mBrowser.testingSelectPoemKeys([pubTwoP.key, pubThreeP.key])
+        guard let multiMenu = mBrowser.testingContextMenu(forRow: mBrowser.testingDisplayedPoems.firstIndex(where: { $0.key == pubTwoP.key })!) else { return mgmtFail("ui171 multi menu missing") }
+        guard mgmtAssert(mBrowser.testingIsMultiSelectActive, "context menu on multi selection lost summary"),
+              mgmtAssert(mBrowser.testingPerformContextItem(multiMenu, exactTitle: localized("收藏")), "multi favorite action not performed"),
+              mgmtAssert(mEngine.isFavorite(pubTwoP) && mEngine.isFavorite(pubThreeP), "multi favorite did not apply"),
+              mgmtAssert(mBrowser.testingCanUndoManagement, "multi favorite undo missing"),
+              mgmtAssert(mBrowser.testingIsMultiSelectActive, "multi summary lost after batch action refresh") else { return 1 }
+        guard mgmtAssert(mBrowser.testingUndoManagement(), "multi favorite undo failed"),
+              mgmtAssert(!mEngine.isFavorite(pubTwoP) && !mEngine.isFavorite(pubThreeP), "multi favorite undo did not restore"),
+              mgmtAssert(!mBrowser.testingIsMultiSelectActive && mBrowser.testingSelectedPoem != nil && mBrowser.testingMultiSelectContainerHidden, "undo did not restore single reader") else { return 1 }
+        // Right-click on an unselected row narrows to single and leaves summary.
+        mBrowser.selectSectionForTesting(.all)
+        mBrowser.testingSelectPoemKeys([pubTwoP.key, pubThreeP.key])
+        let unselectedRow = mBrowser.testingDisplayedPoems.firstIndex(where: { $0.key == pubOneP.key })!
+        let narrowed = mBrowser.testingContextMenu(forRow: unselectedRow)
+        guard mgmtAssert(narrowed != nil && !mBrowser.testingIsMultiSelectActive && mBrowser.testingSelectedPoemKeys == [pubOneP.key], "right-click on unselected row did not narrow to single"),
+              mgmtAssert(mBrowser.testingMultiSelectContainerHidden, "narrowed selection left multi summary") else { return 1 }
+        // Trash page and destructive button distinction; no multi summary on trash/excerpts.
+        _ = mEngine.movePoemsToTrash(poemKeys: ["private:trash-1"])
+        mBrowser.selectSectionForTesting(.trash)
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive && mBrowser.testingMultiSelectContainerHidden, "trash page showed multi summary"),
+              mgmtAssert(mBrowser.testingDisplayedTrash.count == 1 && mBrowser.testingSelectedPoemKeys.isEmpty, "trash page displayed/selection state"),
+              mgmtAssert(!mBrowser.testingActionBarHidden, "trash action bar hidden"),
+              mgmtAssert(mBrowser.testingDeleteTrashButton.hasDestructiveAction, "permanent delete button not marked destructive"),
+              mgmtAssert(mBrowser.testingEmptyTrashButton.hasDestructiveAction, "empty trash button not marked destructive"),
+              mgmtAssert(!mBrowser.testingDeleteTrashButton.isHidden && !mBrowser.testingEmptyTrashButton.isHidden, "trash destructive buttons hidden") else { return 1 }
+        mBrowser.testingSelectTrashIDs([])
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive && mBrowser.testingMultiSelectContainerHidden && mBrowser.testingSelectedPoem == nil, "empty trash selection state") else { return 1 }
+        mBrowser.selectSectionForTesting(.excerpts)
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive && mBrowser.testingMultiSelectContainerHidden, "excerpts page showed multi summary"),
+              mgmtAssert(mBrowser.testingSelectedExcerpt != nil, "excerpts fixture missing"),
+              mgmtAssert(mBrowser.testingReaderMetaText.isEmpty == false && !mBrowser.testingReaderMetaText.contains(mBrowser.testingReaderTitleText), "excerpt detail meta repeats title: title=\(mBrowser.testingReaderTitleText) meta=\(mBrowser.testingReaderMetaText)"),
+              mgmtAssert(mBrowser.testingReaderMetaLineBreak == .byTruncatingTail && mBrowser.testingReaderMetaCompression == .defaultLow, "long excerpt meta can squeeze the three-pane layout") else { return 1 }
+        mBrowser.testingSelectPoemKeys([pubTwoP.key, pubThreeP.key])
+        guard mgmtAssert(!mBrowser.testingIsMultiSelectActive, "excerpts page selection entered multi summary") else { return 1 }
+        mBrowser.close()
+        guard mgmtAssert(publicHash(multiDir) == multiFixture.publicHash, "ui171 multi tests modified public library") else { return 1 }
+
+        // ---------- 6. Menus: warnings and pin use native symbols, not raw emoji ----------
+        LibraryStore.libraryDirectoryOverride = multiDir
+        guard let pinPoem = pubOneP as NormalizedPoem? else { return 1 }
+        let pinState: [String: Any] = [
+            "recentPoemKeys": ["public:pub-one"], "readPoemKeys": ["public:pub-one"],
+            "lastDisplayedKey": "public:pub-one", "pinnedPoemKey": pinPoem.key, "pinUntilManual": true
+        ]
+        try JSONSerialization.data(withJSONObject: pinState, options: [.prettyPrinted, .sortedKeys])
+            .write(to: multiDir.appendingPathComponent("reading-state.json"), options: .atomic)
+        let pinDelegate = AppDelegate()
+        pinDelegate.testingEngine.reloadLibraries(advanceIfNeeded: false)
+        pinDelegate.testingEngine.start()
+        let pinMenu = pinDelegate.testingStatusMenu()
+        defer { pinDelegate.testingEngine.stop() }
+        let pinItem = pinMenu.items.first(where: { $0.title.contains("已固定") || $0.title.contains(localized("今日已固定")) })
+        guard let pinItem else { return mgmtFail("ui171 pin menu item missing: \(pinMenu.items.map(\.title))") }
+        guard mgmtAssert(!pinItem.title.contains("📌"), "pin menu still uses raw pin emoji: \(pinItem.title)"),
+              mgmtAssert(pinItem.image != nil && pinItem.image?.isTemplate == true, "pin menu native symbol missing") else { return 1 }
+
+        let warnDir = root.appendingPathComponent("ui171-warn", isDirectory: true)
+        try? fm.removeItem(at: warnDir)
+        try fm.createDirectory(at: warnDir, withIntermediateDirectories: true)
+        try writeText("[", to: warnDir.appendingPathComponent("public-poems.json"))
+        try writeText("[]", to: warnDir.appendingPathComponent("my-poems.json"))
+        LibraryStore.libraryDirectoryOverride = warnDir
+        let warnDelegate = AppDelegate()
+        warnDelegate.testingEngine.reloadLibraries(advanceIfNeeded: false)
+        let warnMenu = warnDelegate.testingStatusMenu()
+        defer { warnDelegate.testingEngine.stop() }
+        let warningItems = warnMenu.items.filter { !$0.isEnabled && $0.title.contains("public-poems.json") }
+        guard let warningItem = warningItems.first else { return mgmtFail("ui171 warning menu item missing: \(warnMenu.items.map(\.title))") }
+        guard mgmtAssert(!warningItem.title.contains("⚠"), "warning menu still uses raw warning glyph: \(warningItem.title)"),
+              mgmtAssert(warningItem.image != nil && warningItem.image?.isTemplate == true, "warning menu native symbol missing") else { return 1 }
+        func ui171ContainsEmoji(_ menu: NSMenu) -> Bool {
+            for item in menu.items {
+                if item.title.contains("⚠") || item.title.contains("📌") { return true }
+                if let sub = item.submenu, ui171ContainsEmoji(sub) { return true }
+            }
+            return false
+        }
+        guard mgmtAssert(!ui171ContainsEmoji(warnMenu) && !ui171ContainsEmoji(pinMenu), "raw warning/pin glyph remains in menu tree") else { return 1 }
+        LibraryStore.libraryDirectoryOverride = root
+        print("UI-1.7.1 PASS revisit-display=verbatim/zh/en/translation/parallel/long scroll=autohide/desktop/full/browser multi-select=summary/search/reload/empty/cross-category/undo/trash/excerpts symbols=quote/book.pages/pause.circle heart=#B83B2A/#C66B57 capsule=dark/continuous destructive=distinct menu-symbols=native")
+        return nil
+    } catch {
+        return mgmtFail("ui171 test error: \(error.localizedDescription)")
+    }
+}
+
+// MARK: - Desktop in-place text selection, copy/lookup/extract (1.7.1 §8)
+
+private func dsMouseEvent(_ type: NSEvent.EventType, windowPoint: NSPoint, window: NSWindow) -> NSEvent {
+    NSEvent.mouseEvent(
+        with: type,
+        location: windowPoint,
+        modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 0,
+        clickCount: 1,
+        pressure: 1
+    )!
+}
+
+private func dsMenuTitles(_ menu: NSMenu) -> [String] {
+    menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+}
+
+private func runDesktopSelectionTests(root: URL, settings: AppSettings) -> Int32? {
+    let fm = FileManager.default
+    do {
+        guard let bundledDir = LibraryStore.bundledLibraryDirectory() else { return mgmtFail("desktop-selection: bundled library missing") }
+        let bundledPath = bundledDir.appendingPathComponent("public-poems.json")
+        let officialPoems = try LibraryStore.loadLibrary(from: bundledPath, origin: .publicLib)
+        guard let chunyuan = officialPoems.first(where: { $0.id == "cp-26d573765f9527e5c72b" }),
+              let flower = officialPoems.first(where: { $0.id == "foreign300-frost-13" }) else {
+            return mgmtFail("desktop-selection: official poems missing")
+        }
+
+        var sel = settings
+        sel.followSystemAppearance = false
+        sel.visualTheme = .warmPaper
+        sel.paused = true
+        sel.fontStyle = .kaiti
+        sel.fontSize = 20
+        sel.titleFontSize = 22
+        sel.autoWidth = false
+        sel.width = 320
+        sel.classicalLayoutMode = .left
+        sel.longPoemMode = .scroll
+        sel.foreignDisplayMode = .bilingual
+        sel.readingMode = "zh-first"
+        sel.showTranslation = true
+        sel.seasonalSelection = false
+        sel.balanceCategories = false
+        sel.balanceAuthors = false
+
+        // Isolated library with official poems only (copied from bundled data).
+        let tmpLib = root.appendingPathComponent("desktop-selection-lib", isDirectory: true)
+        try? fm.removeItem(at: tmpLib)
+        try fm.createDirectory(at: tmpLib, withIntermediateDirectories: true)
+        try fm.copyItem(at: bundledPath, to: tmpLib.appendingPathComponent("public-poems.json"))
+        try writeText("[]\n", to: tmpLib.appendingPathComponent("my-poems.json"))
+        try writeText("{\"version\":1,\"excerpts\":[]}\n", to: tmpLib.appendingPathComponent("excerpts.json"))
+        try writeText("{\"version\":1}\n", to: tmpLib.appendingPathComponent("revisit-state.json"))
+        try writeText("{\"version\":1,\"excludedPoemKeys\":[],\"hiddenPoemKeys\":[]}\n", to: tmpLib.appendingPathComponent("poem-preferences.json"))
+        try writeText("{\"version\":1,\"entries\":[],\"pendingIDs\":[]}\n", to: tmpLib.appendingPathComponent("recycle-bin.json"))
+        try writeText("{\"favorited\":[],\"unfavorited\":[]}\n", to: tmpLib.appendingPathComponent("favorites.json"))
+        try writeText("{\"recentPoemKeys\":[],\"readPoemKeys\":[],\"lastDisplayedKey\":null,\"pinnedPoemKey\":null,\"pinExpiresAt\":null,\"pinUntilManual\":false}\n", to: tmpLib.appendingPathComponent("reading-state.json"))
+        LibraryStore.libraryDirectoryOverride = tmpLib
+        defer { LibraryStore.libraryDirectoryOverride = root }
+
+        let engine = RotationEngine(settings: sel, libraryDir: tmpLib, persistChanges: true)
+        engine.reloadLibraries(advanceIfNeeded: false)
+        defer { engine.stop() }
+        guard let liveChunyuan = engine.poemsByKey[chunyuan.key],
+              let liveFlower = engine.poemsByKey[flower.key] else { return mgmtFail("desktop-selection: fixture keys missing") }
+        let excerptsURL = tmpLib.appendingPathComponent("excerpts.json")
+        let excerptsBefore = try Data(contentsOf: excerptsURL)
+
+        let window = DesktopPoemWindow()
+        var interactionStates: [Bool] = []
+        window.onSelectionInteractionChanged = { interactionStates.append($0) }
+        var extractRequests: [String] = []
+        window.onExtractExcerpt = { poem, text, type in
+            extractRequests.append(text)
+            return engine.addExcerpt(poem: poem, selectedText: text, textType: type, settings: engine.settings)
+        }
+        let sentinel = NSMenu()
+        let sentinelItem = NSMenuItem(title: "ORIGINAL-CARD-MENU", action: nil, keyEquivalent: "")
+        sentinel.addItem(sentinelItem)
+        var fallbackCalls = 0
+        window.contextMenuProvider = { _ in
+            fallbackCalls += 1
+            return sentinel
+        }
+
+        // ---------- 1. Horizontal selection via real coordinates on a rendered card ----------
+        window.render(poem: liveChunyuan, isFavorite: false, canGoPrevious: true, warnings: [], settings: sel, isNewPoem: true, pinNote: nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let body = window.testingBodyOutlinedView
+        let bodyString = (body.accessibilityValue() as? String) ?? ""
+        guard mgmtAssert(body.allowsTextSelection, "desktop body selection not enabled"),
+              mgmtAssert(!body.mouseDownCanMoveWindow, "selectable body must not let AppKit start a background window drag"),
+              mgmtAssert(body.allowsExcerptExtraction, "normal poem body extraction disabled"),
+              mgmtAssert(bodyString.hasPrefix("打起黄莺儿，"), "desktop horizontal body text wrong: \(bodyString.prefix(20))"),
+              mgmtAssert(!body.hasSelection && body.selectedText.isEmpty, "initial selection not empty"),
+              let rect1 = body.testingGlyphRect(forCharacterIndex: 1),
+              let rect7 = body.testingGlyphRect(forCharacterIndex: 7) else { return 1 }
+        func viewPointBefore(_ rect: NSRect) -> NSPoint { NSPoint(x: rect.minX + 1.5, y: rect.midY) }
+        func viewPointAfter(_ rect: NSRect) -> NSPoint { NSPoint(x: rect.maxX - 1.5, y: rect.midY) }
+        let pBefore1 = viewPointBefore(rect1)
+        let pAfter7 = viewPointAfter(rect7)
+        guard mgmtAssert(body.testingHitIndex(at: pBefore1, requireGlyphHit: true) == 1, "horizontal hit before index 1: \(String(describing: body.testingHitIndex(at: pBefore1, requireGlyphHit: true)))"),
+              mgmtAssert(body.testingHitIndex(at: pAfter7, requireGlyphHit: true) == 8, "horizontal hit after index 7: \(String(describing: body.testingHitIndex(at: pAfter7, requireGlyphHit: true)))") else { return 1 }
+        let pBlank = NSPoint(x: max(20, body.bounds.width - 8), y: body.bounds.height * 0.5)
+        guard mgmtAssert(body.testingHitIndex(at: pBlank, requireGlyphHit: true) == nil, "blank right area unexpectedly hit text: x=\(pBlank.x) bounds=\(body.bounds)") else { return 1 }
+
+        func windowPoint(_ viewPoint: NSPoint, in view: NSView) -> NSPoint { view.convert(viewPoint, to: nil) }
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: windowPoint(pBefore1, in: body), window: window))
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: windowPoint(pAfter7, in: body), window: window))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: windowPoint(pAfter7, in: body), window: window))
+        let expectedZh = (bodyString as NSString).substring(with: NSRange(location: 1, length: 7))
+        guard mgmtAssert(body.hasSelection, "drag did not create selection"),
+              mgmtAssert(body.selectedText == expectedZh && expectedZh == "起黄莺儿，\n莫", "horizontal drag selection text wrong: \(body.selectedText.debugDescription) expected \(expectedZh.debugDescription)"),
+              mgmtAssert(body.selectedRange == NSRange(location: 1, length: 7), "horizontal drag range wrong: \(body.selectedRange)"),
+              mgmtAssert(body.testingSelectionRects().count >= 2, "horizontal cross-line highlight rects missing"),
+              mgmtAssert(interactionStates == [true, false], "selection interaction pause callbacks wrong: \(interactionStates)") else { return 1 }
+
+        // Reverse drag yields identical range/text.
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: windowPoint(pAfter7, in: body), window: window))
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: windowPoint(pBefore1, in: body), window: window))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: windowPoint(pBefore1, in: body), window: window))
+        guard mgmtAssert(body.selectedRange == NSRange(location: 1, length: 7) && body.selectedText == expectedZh, "reverse drag selection differs") else { return 1 }
+
+        // Selection context menu keeps the selection and offers Extract / Copy / Look Up.
+        let selRect = body.testingSelectionRects()[0]
+        let selPoint = NSPoint(x: selRect.midX, y: selRect.midY)
+        interactionStates.removeAll()
+        let selMenuEvent = dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(selPoint, in: body), window: window)
+        guard let selMenu = body.menu(for: selMenuEvent) else { return mgmtFail("desktop selection menu missing") }
+        guard mgmtAssert(dsMenuTitles(selMenu) == [localized("摘录选文"), localized("复制"), localized("查询")], "desktop selection menu titles: \(dsMenuTitles(selMenu))"),
+              mgmtAssert(body.selectedText == expectedZh, "right-click on selection lost selection"),
+              mgmtAssert(interactionStates == [true], "selection menu did not begin interaction pause"),
+              mgmtAssert(selMenu.items[0].target === body && selMenu.items[1].target === body && selMenu.items[2].target === body, "selection menu targets") else { return 1 }
+        // Copy action.
+        NSPasteboard.general.clearContents()
+        selMenu.performActionForItem(at: 1)
+        body.menuDidClose(selMenu)
+        guard mgmtAssert(NSPasteboard.general.string(forType: .string) == expectedZh, "copy selection pasteboard mismatch: \(String(describing: NSPasteboard.general.string(forType: .string)))"),
+              mgmtAssert(body.selectedText == expectedZh, "copy action lost selection"),
+              mgmtAssert(interactionStates == [true, false], "selection menu close did not restore interaction state: \(interactionStates)") else { return 1 }
+        // Extract action: real engine save + reload + duplicate feedback.
+        extractRequests.removeAll()
+        window.render(poem: liveChunyuan, isFavorite: false, canGoPrevious: true, warnings: [], settings: sel, isNewPoem: true, pinNote: nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        body.testingSelectCharacters(from: 1, to: 8)
+        guard let extractMenu = body.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(selPoint, in: body), window: window)) else { return mgmtFail("selection menu missing before extract") }
+        // Recompute a right-click point inside the new selection rects (same layout).
+        let newSelRect = body.testingSelectionRects()[0]
+        body.menuDidClose(extractMenu)
+        guard let extractMenu2 = body.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(NSPoint(x: newSelRect.midX, y: newSelRect.midY), in: body), window: window)) else { return mgmtFail("selection menu missing before extract 2") }
+        extractMenu2.performActionForItem(at: 0)
+        body.menuDidClose(extractMenu2)
+        guard mgmtAssert(extractRequests == ["起黄莺儿，\n莫"], "extract callback text: \(extractRequests)"),
+              mgmtAssert(engine.excerpts.count == 1, "extract did not save excerpt: \(engine.excerpts.count)"),
+              let saved = engine.excerpts.first,
+              mgmtAssert(saved.text == "起黄莺儿，\n莫", "saved excerpt text: \(saved.text.debugDescription)"),
+              mgmtAssert(saved.title == "春怨" && saved.author == "金昌绪" && saved.poemKey == liveChunyuan.key && saved.poemOrigin == "public", "saved excerpt identity wrong: \(saved.title)/\(saved.author)/\(saved.poemKey)"),
+              mgmtAssert(saved.textType == .original, "saved excerpt type: \(saved.textType)"),
+              mgmtAssert(window.testingToastText == localized("已摘录"), "extract toast: \(window.testingToastText)"),
+              mgmtAssert(!engine.isFavorite(liveChunyuan), "extract changed favorite state") else { return 1 }
+        let excerptsAfter = try Data(contentsOf: excerptsURL)
+        let reloadEngine = RotationEngine(settings: sel, libraryDir: tmpLib, persistChanges: false)
+        reloadEngine.reloadLibraries(advanceIfNeeded: false)
+        guard mgmtAssert(reloadEngine.excerpts.count == 1 && reloadEngine.excerpts.first?.text == "起黄莺儿，\n莫" && reloadEngine.excerpts.first?.poemKey == liveChunyuan.key, "extracted excerpt did not survive reload"),
+              mgmtAssert(excerptsAfter != excerptsBefore, "excerpts.json was not written") else { return 1 }
+        reloadEngine.stop()
+        // Duplicate extract shows existing duplicate feedback and does not add a second record.
+        extractRequests.removeAll()
+        guard let dupMenu = body.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(NSPoint(x: newSelRect.midX, y: newSelRect.midY), in: body), window: window)) else { return mgmtFail("selection menu missing before duplicate extract") }
+        dupMenu.performActionForItem(at: 0)
+        body.menuDidClose(dupMenu)
+        guard mgmtAssert(extractRequests == ["起黄莺儿，\n莫"], "duplicate extract callback"),
+              mgmtAssert(engine.excerpts.count == 1, "duplicate extract added a record"),
+              mgmtAssert(window.testingToastText == localized("已在私人诗摘中"), "duplicate toast: \(window.testingToastText)") else { return 1 }
+
+        // Blank right-click with an active selection clears it and returns the original card menu.
+        fallbackCalls = 0
+        let blankMenu = body.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(pBlank, in: body), window: window))
+        guard mgmtAssert(blankMenu === sentinel && fallbackCalls == 1, "blank right-click did not return original card menu"),
+              mgmtAssert(!body.hasSelection, "blank right-click did not clear selection") else { return 1 }
+        // No selection right-click anywhere returns the original card menu.
+        let noSelMenu = body.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(NSPoint(x: 10, y: 10), in: body), window: window))
+        guard mgmtAssert(noSelMenu === sentinel && fallbackCalls == 2, "no-selection right-click did not return original card menu") else { return 1 }
+
+        // Left click on blank clears selection and forwards to background; still no selection.
+        body.testingSelectCharacters(from: 1, to: 8)
+        guard mgmtAssert(body.hasSelection, "setup selection for blank click") else { return 1 }
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: windowPoint(pBlank, in: body), window: window))
+        guard mgmtAssert(!body.hasSelection, "left click on blank did not clear selection") else { return 1 }
+
+        // ---------- 2. Long bilingual poem, soft wrap, composed characters, scroll coordinates ----------
+        var flowerSettings = sel
+        flowerSettings.width = 360
+        flowerSettings.fontSize = 18
+        flowerSettings.titleFontSize = 20
+        window.render(poem: liveFlower, isFavorite: false, canGoPrevious: true, warnings: [], settings: flowerSettings, isNewPoem: true, pinNote: nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let flowerString = (body.accessibilityValue() as? String) ?? ""
+        guard mgmtAssert(flowerString.contains("清晨我离开你") && flowerString.contains("I LEFT you in the morning"), "bilingual body content missing"),
+              mgmtAssert(window.testingIsScrollableBody, "bilingual long poem not scrollable") else { return 1 }
+        // Scroll to a nonzero origin and select late characters using real event coordinates.
+        let flowerScroll = window.testingBodyScrollView
+        let scrollMax = max(0, body.frame.height - flowerScroll.contentSize.height)
+        let scrollTarget = min(scrollMax * 0.5, 400)
+        flowerScroll.contentView.scroll(to: NSPoint(x: 0, y: scrollTarget))
+        flowerScroll.reflectScrolledClipView(flowerScroll.contentView)
+        let targetIndex = min(flowerString.utf16.count - 10, 220)
+        guard let lateRect = body.testingGlyphRect(forCharacterIndex: targetIndex),
+              let lateRect2 = body.testingGlyphRect(forCharacterIndex: targetIndex + 4) else { return 1 }
+        let p1 = viewPointBefore(lateRect), p2 = viewPointAfter(lateRect2)
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: windowPoint(p1, in: body), window: window))
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: windowPoint(p2, in: body), window: window))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: windowPoint(p2, in: body), window: window))
+        let expectedLate = (flowerString as NSString).substring(with: NSRange(location: targetIndex, length: 5))
+        guard mgmtAssert(body.selectedText == expectedLate && !expectedLate.isEmpty, "scrolled bilingual selection mismatch: \(body.selectedText.debugDescription) vs \(expectedLate.debugDescription) origin=\(flowerScroll.contentView.bounds.origin)") else { return 1 }
+        // Select across Chinese + English lines in bilingual layout.
+        body.testingSelectCharacters(from: 0, to: 12)
+        let firstLines = (flowerString as NSString).substring(with: NSRange(location: 0, length: 12))
+        guard mgmtAssert(firstLines.contains("清晨我离开你"), "bilingual selection start missing Chinese: \(firstLines.debugDescription)"),
+              mgmtAssert(firstLines.contains("\n"), "bilingual selection missing meaningful newline"),
+              mgmtAssert(!firstLines.contains("采花") && !firstLines.contains("Flower-gathering"), "bilingual selection included title") else { return 1 }
+
+        // Soft-wrapped standalone view: copying selection must not insert soft newlines.
+        let palette = PoemAttributedBuilder.palette(for: sel, isSystemDark: false)
+        let wrapView = OutlinedTextView()
+        wrapView.allowsTextSelection = true
+        let longLine = "这是一行很长的现代诗句用于验证软折行不会在复制选区时插入额外的换行符，也不会把标题或印章混入选文。"
+        let wrapAttr = NSAttributedString(string: longLine, attributes: [
+            .font: NSFont.systemFont(ofSize: 16),
+            .foregroundColor: NSColor.labelColor
+        ])
+        wrapView.update(attributedString: wrapAttr, width: 150, palette: palette)
+        wrapView.frame = NSRect(x: 0, y: 0, width: 150, height: max(40, wrapView.contentHeight))
+        wrapView.testingSelectCharacters(from: 0, to: (longLine as NSString).length)
+        guard mgmtAssert(wrapView.testingSelectionRects().count >= 3, "soft-wrap test did not wrap to multiple lines: \(wrapView.testingSelectionRects().count)"),
+              mgmtAssert(wrapView.selectedText == longLine, "soft wrap inserted/removed newlines: \(wrapView.selectedText.debugDescription)") else { return 1 }
+
+        // Composed emoji sequence must not split.
+        let composed = "春👨‍👩‍👧‍👦怨\n第二行"
+        let nsComposed = composed as NSString
+        let clusterRange = nsComposed.rangeOfComposedCharacterSequence(at: 1)
+        let compView = OutlinedTextView()
+        compView.allowsTextSelection = true
+        compView.update(attributedString: NSAttributedString(string: composed, attributes: [
+            .font: NSFont.systemFont(ofSize: 18),
+            .foregroundColor: NSColor.labelColor
+        ]), width: 200, palette: palette)
+        compView.frame = NSRect(x: 0, y: 0, width: 200, height: max(40, compView.contentHeight))
+        guard let clusterRect = compView.testingGlyphRect(forCharacterIndex: 1) else { return mgmtFail("composed emoji glyph rect missing") }
+        guard let hit = compView.testingHitIndex(at: NSPoint(x: clusterRect.midX, y: clusterRect.midY), requireGlyphHit: true) else { return mgmtFail("composed emoji hit missing") }
+        guard mgmtAssert(hit == clusterRange.location || hit == NSMaxRange(clusterRange), "composed emoji hit split cluster: hit=\(hit) range=\(clusterRange)"),
+              mgmtAssert(clusterRange.length >= 2, "emoji fixture is not a composed sequence") else { return 1 }
+        compView.testingSelectCharacters(from: clusterRange.location, to: NSMaxRange(clusterRange))
+        guard mgmtAssert(compView.selectedText == nsComposed.substring(with: clusterRange) && compView.selectedText == "👨‍👩‍👧‍👦", "composed emoji selection wrong: \(compView.selectedText)") else { return 1 }
+
+        // ---------- 3. Vertical RTL columns selection (春怨) ----------
+        var verticalSettings = sel
+        verticalSettings.classicalLayoutMode = .vertical
+        verticalSettings.autoWidth = false
+        verticalSettings.width = 320
+        interactionStates.removeAll()
+        window.render(poem: liveChunyuan, isFavorite: false, canGoPrevious: true, warnings: [], settings: verticalSettings, isNewPoem: true, pinNote: nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let vv = window.testingVerticalPoemView
+        let expectedVerticalBody = "打起黄莺儿\n莫教枝上啼\n啼时惊妾梦\n不得到辽西"
+        guard mgmtAssert(!vv.isHidden && vv.allowsTextSelection, "vertical view selection unavailable"),
+              mgmtAssert(!vv.mouseDownCanMoveWindow, "selectable vertical body must handle its own mouse-down before drag"),
+              mgmtAssert(vv.testingBodyText == expectedVerticalBody, "vertical body text wrong: \(vv.testingBodyText.debugDescription)"),
+              mgmtAssert(!vv.testingBodyText.contains("，") && !vv.testingBodyText.contains("。"), "vertical visible body includes stripped punctuation"),
+              mgmtAssert(vv.testingBodyGlyphBoxes.count == 20, "vertical body glyph box count: \(vv.testingBodyGlyphBoxes.count)"),
+              mgmtAssert(!vv.testingBodyText.contains("春怨") && !vv.testingBodyText.contains("金昌绪"), "vertical title/meta entered selection") else { return 1 }
+        func verticalGlyphBox(_ charIndex: Int) -> VerticalPoemLayout.GlyphBox? {
+            vv.testingBodyGlyphBoxes.first(where: { charIndex >= $0.charIndex && charIndex < $0.charIndex + $0.charLength })
+        }
+        guard let box1 = verticalGlyphBox(1), let box6 = verticalGlyphBox(6) else { return mgmtFail("vertical glyph boxes for selection missing") }
+        let before1 = NSPoint(x: box1.rect.midX, y: box1.rect.midY + box1.rect.height * 0.28)
+        let after6 = NSPoint(x: box6.rect.midX, y: box6.rect.midY - box6.rect.height * 0.28)
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: windowPoint(before1, in: vv), window: window))
+        vv.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: windowPoint(after6, in: vv), window: window))
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: windowPoint(after6, in: vv), window: window))
+        let expectedVertical = "起黄莺儿\n莫"
+        guard mgmtAssert(vv.selectedText == expectedVertical, "vertical cross-column selection mismatch: \(vv.selectedText.debugDescription) expected \(expectedVertical.debugDescription)"),
+              mgmtAssert(vv.selectedRange == NSRange(location: 1, length: 6), "vertical cross-column range: \(vv.selectedRange)"),
+              mgmtAssert(vv.selectionRects().count == 5, "vertical highlight boxes count: \(vv.selectionRects().count)"),
+              mgmtAssert(interactionStates == [true, false], "vertical selection interaction callbacks: \(interactionStates)") else { return 1 }
+        // Reverse drag (drag left column back to right column).
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: windowPoint(after6, in: vv), window: window))
+        vv.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: windowPoint(before1, in: vv), window: window))
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: windowPoint(before1, in: vv), window: window))
+        guard mgmtAssert(vv.selectedRange == NSRange(location: 1, length: 6) && vv.selectedText == expectedVertical, "vertical reverse drag mismatch: \(vv.selectedText.debugDescription)") else { return 1 }
+        // Vertical selection menu + copy/extract.
+        let vSelRect = vv.selectionRects()[0]
+        let vMenuPoint = NSPoint(x: vSelRect.midX, y: vSelRect.midY)
+        guard let vMenu = vv.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(vMenuPoint, in: vv), window: window)) else { return mgmtFail("vertical selection menu missing") }
+        guard mgmtAssert(dsMenuTitles(vMenu) == [localized("摘录选文"), localized("复制"), localized("查询")], "vertical selection menu titles: \(dsMenuTitles(vMenu))"),
+              mgmtAssert(vv.selectedText == expectedVertical, "vertical right-click lost selection") else { return 1 }
+        NSPasteboard.general.clearContents()
+        vMenu.performActionForItem(at: 1)
+        vv.menuDidClose(vMenu)
+        guard mgmtAssert(NSPasteboard.general.string(forType: .string) == expectedVertical, "vertical copy pasteboard mismatch") else { return 1 }
+        extractRequests.removeAll()
+        guard let vExtractMenu = vv.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(vMenuPoint, in: vv), window: window)) else { return mgmtFail("vertical menu missing before extract") }
+        vExtractMenu.performActionForItem(at: 0)
+        vv.menuDidClose(vExtractMenu)
+        guard mgmtAssert(extractRequests == [expectedVertical], "vertical extract text mismatch: \(extractRequests)"),
+              mgmtAssert(engine.excerpts.count == 2 && engine.excerpts.contains(where: { $0.text == expectedVertical && $0.poemKey == liveChunyuan.key }), "vertical extract not saved: \(engine.excerpts.map(\.text))") else { return 1 }
+        // Whole-body vertical selection excludes title/meta/seal/punctuation.
+        vv.testingSelectCharacters(from: 0, to: (expectedVerticalBody as NSString).length)
+        guard mgmtAssert(vv.selectedText == expectedVerticalBody, "vertical whole body mismatch: \(vv.selectedText.debugDescription)") else { return 1 }
+        // Blank right-click fallback in vertical view.
+        fallbackCalls = 0
+        let vBlank = NSPoint(x: 2, y: 2)
+        let vBlankMenu = vv.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(vBlank, in: vv), window: window))
+        guard mgmtAssert(vBlankMenu === sentinel && fallbackCalls == 1 && !vv.hasSelection, "vertical blank right-click did not fall back/clear") else { return 1 }
+
+        // ---------- 4. Revisit excerpt: copy/lookup only, no extraction ----------
+        let rawRevisit = "  床前明月光，\n疑是地上霜。  \n\n举头望明月，\n低头思故乡。 "
+        let revisitExcerpt = PoemExcerpt(
+            id: "ds-revisit", createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            poemKey: "public:cp-26d573765f9527e5c72b", poemOrigin: "public", poemID: "cp-26d573765f9527e5c72b",
+            title: "静夜思", author: "李白", originalTitle: nil, originalAuthor: nil,
+            text: rawRevisit, textType: .original, language: "zh", translator: nil,
+            sourceCollection: nil, sourceNumber: nil, sourceTextSnapshot: nil, translationSnapshot: nil,
+            sourceIdentityFingerprint: nil, sourceFingerprint: nil, sourceDetached: nil
+        )
+        var revisitExtractCalls = 0
+        window.onExtractExcerpt = { _, _, _ in
+            revisitExtractCalls += 1
+            return .failure(ExcerptStoreError.invalidSource)
+        }
+        window.render(poem: ExcerptDisplayBuilder.poem(for: revisitExcerpt), isFavorite: false, canGoPrevious: true, warnings: [], settings: sel, isNewPoem: true, pinNote: localized("偶遇旧摘"))
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard mgmtAssert(!body.allowsExcerptExtraction, "revisit excerpt allows extraction"),
+              mgmtAssert((body.accessibilityValue() as? String) == rawRevisit, "revisit excerpt body not exact snapshot") else { return 1 }
+        body.testingSelectCharacters(from: 0, to: 10)
+        guard let rRect = body.testingSelectionRects().first else { return mgmtFail("revisit selection rect missing") }
+        guard let rMenu = body.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(NSPoint(x: rRect.midX, y: rRect.midY), in: body), window: window)) else { return mgmtFail("revisit selection menu missing") }
+        guard mgmtAssert(dsMenuTitles(rMenu) == [localized("复制"), localized("查询")], "revisit selection menu should only copy/lookup: \(dsMenuTitles(rMenu))") else { return 1 }
+        NSPasteboard.general.clearContents()
+        rMenu.performActionForItem(at: 0)
+        body.menuDidClose(rMenu)
+        let expectedRevisit = (rawRevisit as NSString).substring(with: NSRange(location: 0, length: 10))
+        guard mgmtAssert(NSPasteboard.general.string(forType: .string) == expectedRevisit, "revisit copy selection mismatch: \(String(describing: NSPasteboard.general.string(forType: .string)).debugDescription)"),
+              mgmtAssert(revisitExtractCalls == 0, "revisit excerpt extraction callback fired") else { return 1 }
+
+        // ---------- 5. Clearing on poem change / focus loss and rotation pause contract ----------
+        var pauseSettings = sel
+        pauseSettings.paused = false
+        let pauseEngine = RotationEngine(settings: pauseSettings, libraryDir: tmpLib, persistChanges: false)
+        pauseEngine.reloadLibraries(advanceIfNeeded: false)
+        defer { pauseEngine.stop() }
+        pauseEngine.rescheduleTimer()
+        guard mgmtAssert(pauseEngine.nextScheduledFireDate != nil && !pauseEngine.isEffectivelyPaused, "pause engine did not schedule timer") else { return 1 }
+        window.onSelectionInteractionChanged = { active in
+            interactionStates.append(active)
+            pauseEngine.setSelectionInteractionPaused(active)
+        }
+        window.render(poem: liveChunyuan, isFavorite: false, canGoPrevious: true, warnings: [], settings: sel, isNewPoem: true, pinNote: nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        interactionStates.removeAll()
+        guard let hr1 = body.testingGlyphRect(forCharacterIndex: 1), let hr2 = body.testingGlyphRect(forCharacterIndex: 4) else { return 1 }
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: windowPoint(viewPointBefore(hr1), in: body), window: window))
+        guard mgmtAssert(pauseEngine.isSelectionInteractionPaused && pauseEngine.nextScheduledFireDate == nil && !pauseEngine.settings.paused, "selection drag did not pause rotation timer") else { return 1 }
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: windowPoint(viewPointAfter(hr2), in: body), window: window))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: windowPoint(viewPointAfter(hr2), in: body), window: window))
+        guard mgmtAssert(!pauseEngine.isSelectionInteractionPaused && pauseEngine.nextScheduledFireDate != nil && !pauseEngine.settings.paused, "mouseUp did not restore rotation timer") else { return 1 }
+        // Selection menu keeps timer paused until menu closes.
+        if let hRect = body.testingSelectionRects().first {
+            guard let hMenu = body.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(NSPoint(x: hRect.midX, y: hRect.midY), in: body), window: window)) else { return mgmtFail("pause menu missing") }
+            guard mgmtAssert(pauseEngine.isSelectionInteractionPaused && pauseEngine.nextScheduledFireDate == nil, "selection menu did not keep timer paused") else { return 1 }
+            body.menuDidClose(hMenu)
+            guard mgmtAssert(!pauseEngine.isSelectionInteractionPaused && pauseEngine.nextScheduledFireDate != nil, "menu close did not restore timer") else { return 1 }
+        }
+        // Originally paused settings remain paused after selection interaction.
+        var pausedSettingsEngine = pauseSettings
+        pausedSettingsEngine.paused = true
+        let pausedEngine = RotationEngine(settings: pausedSettingsEngine, libraryDir: tmpLib, persistChanges: false)
+        pausedEngine.reloadLibraries(advanceIfNeeded: false)
+        defer { pausedEngine.stop() }
+        window.onSelectionInteractionChanged = { active in
+            interactionStates.append(active)
+            pausedEngine.setSelectionInteractionPaused(active)
+        }
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: windowPoint(viewPointBefore(hr1), in: body), window: window))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: windowPoint(viewPointBefore(hr1), in: body), window: window))
+        guard mgmtAssert(pausedEngine.settings.paused && pausedEngine.nextScheduledFireDate == nil && !pausedEngine.isSelectionInteractionPaused, "originally paused rotation state not preserved") else { return 1 }
+
+        // Clear on poem change.
+        body.testingSelectCharacters(from: 1, to: 8)
+        guard mgmtAssert(body.hasSelection, "setup selection before poem change") else { return 1 }
+        window.onSelectionInteractionChanged = { interactionStates.append($0) }
+        interactionStates.removeAll()
+        window.render(poem: liveFlower, isFavorite: false, canGoPrevious: true, warnings: [], settings: flowerSettings, isNewPoem: true, pinNote: nil)
+        guard mgmtAssert(!body.hasSelection && !vv.hasSelection, "poem change did not clear selection"),
+              mgmtAssert(body.selectedText.isEmpty, "poem change left stale selected text") else { return 1 }
+        // Clear on app losing active status.
+        window.render(poem: liveChunyuan, isFavorite: false, canGoPrevious: true, warnings: [], settings: sel, isNewPoem: true, pinNote: nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        body.testingSelectCharacters(from: 1, to: 8)
+        guard mgmtAssert(body.hasSelection, "setup selection before resign active") else { return 1 }
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        guard mgmtAssert(!body.hasSelection && body.selectedText.isEmpty, "app resign active did not clear selection") else { return 1 }
+
+        // Native Look Up action is wired on the menu (actual dictionary panel is tested in the real-window script).
+        body.testingSelectCharacters(from: 1, to: 4)
+        guard let sRect = body.testingSelectionRects().first,
+              let lookupMenu = body.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(NSPoint(x: sRect.midX, y: sRect.midY), in: body), window: window)) else { return mgmtFail("lookup menu missing") }
+        let lookupItem = lookupMenu.items.first(where: { $0.title == localized("查询") })
+        guard mgmtAssert(lookupItem?.action != nil, "lookup action missing"),
+              mgmtAssert(lookupItem?.target === body && lookupItem?.isEnabled == true, "lookup target/enabled") else { return 1 }
+        body.menuDidClose(lookupMenu)
+
+        // Restore request handler and close window.
+        window.close()
+        LibraryStore.libraryDirectoryOverride = root
+        print("DESKTOP-SELECTION-TEST PASS horizontal=cross-line/reverse/blank/menu/copy/extract+reload/duplicate long=bilingual/scroll/softwrap/emoji vertical=rtl-cross-column/reverse/menu/copy/extract revisit=copy-lookup-only clear=poem-change/resign-active rotation=restore pause=preserved")
+        return nil
+    } catch {
+        return mgmtFail("desktop-selection test error: \(error.localizedDescription)")
+    }
+}
+
+private func writeText(_ text: String, to url: URL) throws {
+    try text.data(using: .utf8)!.write(to: url, options: .atomic)
+}
 
 func runUIAcceptanceTest(outputDir: String) -> Int32 {
     if let mode = ProcessInfo.processInfo.environment["POEMENT_RC4_FOREGROUND_MOUSE"], !mode.isEmpty {

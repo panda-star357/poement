@@ -12,6 +12,7 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
     private let closeButton = NSButton(title: localized("关闭"), target: nil, action: nil)
     private let feedbackLabel = NSTextField(labelWithString: "")
     private var feedbackWork: DispatchWorkItem?
+    private var copyFeedbackWork: DispatchWorkItem?
 
     private var currentPoem: NormalizedPoem?
     private var currentSettings: AppSettings = AppSettings()
@@ -79,14 +80,8 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
-        textView.drawsBackground = false
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.isRichText = true
-        textView.textContainerInset = NSSize(width: 4, height: 12)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.textContainer?.widthTracksTextView = true
+        scrollView.autohidesScrollers = true
+        textView.configureReaderDocument(initialWidth: 480, insets: NSSize(width: 4, height: 12))
         textView.onPrepareExtract = { [weak self] text in self?.prepareExtract(text: text) ?? false }
         textView.onExtractSelection = { [weak self] in self?.performExtract() }
         scrollView.documentView = textView
@@ -103,10 +98,12 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
         bar.spacing = 10
 
         favButton.bezelStyle = .rounded
+        favButton.imagePosition = .imageLeading
         favButton.target = self
         favButton.action = #selector(actionFav)
 
         copyButton.bezelStyle = .rounded
+        copyButton.imagePosition = .imageLeading
         copyButton.target = self
         copyButton.action = #selector(actionCopy)
 
@@ -168,12 +165,11 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
 
     func refreshTypography(_ settings: AppSettings, favorite: (NormalizedPoem) -> Bool) {
         guard isVisible, let poem = currentPoem else { return }
-        let origin = scrollView.contentView.bounds.origin
-        showPoem(poem, isFavorite: favorite(poem), settings: settings, activateApp: false)
-        scrollView.contentView.scroll(to: origin)
+        showPoem(poem, isFavorite: favorite(poem), settings: settings, activateApp: false, preserveScrollOrigin: true)
     }
 
-    func showPoem(_ poem: NormalizedPoem, isFavorite: Bool, settings: AppSettings, activateApp: Bool = true) {
+    func showPoem(_ poem: NormalizedPoem, isFavorite: Bool, settings: AppSettings, activateApp: Bool = true, preserveScrollOrigin: Bool = false) {
+        let savedScrollOrigin = scrollView.contentView.bounds.origin
         currentPoem = poem
         currentSettings = settings
 
@@ -217,25 +213,44 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
             palette: readerPalette,
             centered: centered
         )
-        textView.textStorage?.setAttributedString(attr)
-        textView.scrollToBeginningOfDocument(nil)
 
-        favButton.title = isFavorite ? localized("已收藏 ♥") : localized("收藏")
-        copyButton.title = localized("复制全文")
+        copyFeedbackWork?.cancel()
+        updateFavoriteButton(isFavorite: isFavorite)
+        setCopyButton(copied: false)
         authorButton.title = localized("同作者作品（%@）", String(describing: poem.author))
 
         if activateApp {
             NSApp.activate(ignoringOtherApps: true)
         }
         makeKeyAndOrderFront(nil)
+        contentView?.layoutSubtreeIfNeeded()
+        // Size the document view explicitly for the current appearance/scroll
+        // style before showing text.  This is required on SDK 15-linked builds
+        // running on macOS 27, where a zero-width document view never expands.
+        let documentHeight = textView.setReaderText(attr, in: scrollView, scroll: preserveScrollOrigin ? .preserveOriginClamped : .top)
+        if preserveScrollOrigin {
+            let maxY = max(0, documentHeight - scrollView.contentSize.height)
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, savedScrollOrigin.y), maxY)))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
         onVisibilityChanged?(true)
     }
 
+    func windowDidResize(_ notification: Notification) {
+        guard currentPoem != nil else { return }
+        textView.layoutReaderDocument(in: scrollView, scroll: .preserveOriginClamped)
+    }
+
+    #if POEMENT_SELF_TESTS
     func triggerViewAuthorForTesting() {
         actionAuthor()
     }
 
     var testingTextView: ExcerptTextView { textView }
+    var testingScrollView: NSScrollView { scrollView }
+    var testingFavButton: NSButton { favButton }
+    var testingCopyButton: NSButton { copyButton }
+    #endif
 
     @discardableResult
     private func prepareExtract(text: String) -> Bool {
@@ -273,19 +288,49 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
     }
 
+    private func updateFavoriteButton(isFavorite: Bool) {
+        let title = isFavorite ? localized("已收藏") : localized("收藏")
+        let actionDesc = isFavorite ? localized("取消收藏") : localized("收藏")
+        PoementVisuals.applySymbol(
+            to: favButton,
+            names: isFavorite ? ["heart.fill"] : ["heart"],
+            title: title,
+            accessibilityDescription: actionDesc,
+            pointSize: 12.5,
+            weight: .semibold,
+            tint: isFavorite ? PoementVisuals.heartDynamic : NSColor.secondaryLabelColor
+        )
+    }
+
+    private func setCopyButton(copied: Bool) {
+        let title = copied ? localized("已复制") : localized("复制全文")
+        PoementVisuals.applySymbol(
+            to: copyButton,
+            names: copied ? ["checkmark"] : ["doc.on.doc", "doc.on.clipboard"],
+            title: title,
+            accessibilityDescription: title,
+            pointSize: 12,
+            weight: copied ? .semibold : .medium,
+            tint: copied ? NSColor.systemGreen : nil
+        )
+    }
+
     @objc private func actionFav() {
         guard let poem = currentPoem, let onToggleFavorite else { return }
         let newFav = onToggleFavorite(poem)
-        favButton.title = newFav ? localized("已收藏 ♥") : localized("收藏")
+        updateFavoriteButton(isFavorite: newFav)
     }
 
     @objc private func actionCopy() {
         guard let poem = currentPoem else { return }
         onCopy?(poem)
-        copyButton.title = localized("已复制 ✓")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.copyButton.title = localized("复制全文")
+        copyFeedbackWork?.cancel()
+        setCopyButton(copied: true)
+        let work = DispatchWorkItem { [weak self] in
+            self?.setCopyButton(copied: false)
         }
+        copyFeedbackWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
     }
 
     @objc private func actionAuthor() {

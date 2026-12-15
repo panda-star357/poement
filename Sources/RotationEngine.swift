@@ -84,6 +84,7 @@ final class RotationEngine {
     private(set) var isHoverPaused: Bool = false
     private(set) var isScrollPaused: Bool = false
     private(set) var isReaderOpen: Bool = false
+    private(set) var isSelectionInteractionPaused: Bool = false
 
     private var hoverResumeWork: DispatchWorkItem?
     private var scrollResumeWork: DispatchWorkItem?
@@ -99,7 +100,7 @@ final class RotationEngine {
     private var isWatchingLibrary = false
     private let maxSessionHistory = 100
     private let maxRecentDedup = 300
-    private let persistChanges: Bool
+    private let writesState: Bool
 
     var currentPoem: NormalizedPoem? {
         guard sessionHistoryIndex >= 0 && sessionHistoryIndex < sessionHistory.count else { return nil }
@@ -136,7 +137,7 @@ final class RotationEngine {
     }
 
     var isEffectivelyPaused: Bool {
-        settings.paused || isHoverPaused || isScrollPaused || isReaderOpen || isPinnedActive
+        settings.paused || isHoverPaused || isScrollPaused || isReaderOpen || isSelectionInteractionPaused || isPinnedActive
     }
 
     var hasPrivateBackup: Bool {
@@ -152,14 +153,24 @@ final class RotationEngine {
     var onSaveError: ((String) -> Void)?
     var onLibraryReloaded: (() -> Void)?
 
-    init(settings: AppSettings, libraryDir: URL = LibraryStore.resolveLibraryDirectory(), persistChanges: Bool = true) {
+    private init(settings: AppSettings, libraryDir: URL, writesState: Bool) {
         self.libraryDir = libraryDir
         self.settings = settings
-        self.persistChanges = persistChanges
-        self.favoritesRecord = persistChanges ? LibraryStore.loadFavoritesRecord() : FavoritesRecord()
-        self.readingState = persistChanges ? LibraryStore.loadReadingState() : ReadingState()
+        self.writesState = writesState
+        self.favoritesRecord = writesState ? LibraryStore.loadFavoritesRecord() : FavoritesRecord()
+        self.readingState = writesState ? LibraryStore.loadReadingState() : ReadingState()
         self.readKeySet = Set(readingState.readPoemKeys)
     }
+
+    convenience init(settings: AppSettings, libraryDir: URL = LibraryStore.resolveLibraryDirectory()) {
+        self.init(settings: settings, libraryDir: libraryDir, writesState: true)
+    }
+
+    #if POEMENT_SELF_TESTS
+    convenience init(settings: AppSettings, libraryDir: URL = LibraryStore.resolveLibraryDirectory(), persistChanges: Bool) {
+        self.init(settings: settings, libraryDir: libraryDir, writesState: persistChanges)
+    }
+    #endif
 
     deinit {
         stop()
@@ -307,7 +318,7 @@ final class RotationEngine {
         }
         _searchIndex = nil
         if settings.seasonalSelection {
-            if persistChanges {
+            if writesState {
                 seasonalIndex.rebuildAsync(poems: allPoems)
             } else {
                 seasonalIndex.rebuildSync(poems: allPoems)
@@ -883,6 +894,7 @@ final class RotationEngine {
         RevisitStateStore.save(revisitState, to: LibraryStore.stateDir)
     }
 
+    #if POEMENT_SELF_TESTS
     var testingRevisitState: RevisitStateFile { revisitState }
     var testingRevisitCandidateIDs: [String] {
         revisitCandidates(at: Date(timeIntervalSince1970: 1_800_000_000)).map(\.id)
@@ -894,6 +906,7 @@ final class RotationEngine {
         showRevisitExcerpt(excerpt, at: date)
         return true
     }
+    #endif
 
     private func showManagementUnavailableState() {
         if currentExcerpt != nil {
@@ -947,7 +960,7 @@ final class RotationEngine {
             }
         }
 
-        if persistChanges {
+        if writesState {
             do {
                 try LibraryStore.saveFavoritesRecord(favoritesRecord)
             } catch {
@@ -996,7 +1009,7 @@ final class RotationEngine {
         }
         guard changed > 0 else { return .success(0) }
 
-        if persistChanges {
+        if writesState {
             do {
                 try LibraryStore.saveFavoritesRecord(favoritesRecord)
             } catch {
@@ -1033,7 +1046,7 @@ final class RotationEngine {
         guard newExcluded != excludedKeySet || newHidden != hiddenKeySet else {
             return .success(false)
         }
-        if persistChanges {
+        if writesState {
             do {
                 let data = try PoemPreferencesStore.save(updated, to: LibraryStore.stateDir, previousData: preferencesData)
                 preferencesData = data
@@ -1132,7 +1145,7 @@ final class RotationEngine {
                 || !pool.contains(where: { $0.key == current.key })
             if mustLeave {
                 if readingState.pinnedPoemKey == current.key {
-                    clearPin(save: persistChanges)
+                    clearPin(save: writesState)
                 }
                 if !pool.isEmpty {
                     next(isManual: true)
@@ -1502,7 +1515,7 @@ final class RotationEngine {
             dismissExcerpt(restorePoem: false)
         }
         if isManual && isPinnedActive {
-            clearPin(save: persistChanges)
+            clearPin(save: writesState)
         }
 
         if allowRevisitExcerpt && !isManual && !wasShowingExcerpt {
@@ -1571,7 +1584,7 @@ final class RotationEngine {
         }
         guard canGoPrevious else { return }
         if isPinnedActive {
-            clearPin(save: persistChanges)
+            clearPin(save: writesState)
         }
         sessionHistoryIndex -= 1
         lastChangedAt = Date()
@@ -1592,7 +1605,7 @@ final class RotationEngine {
             dismissExcerpt(restorePoem: false)
         }
         if isPinnedActive && currentPoem?.key != poem.key {
-            clearPin(save: persistChanges)
+            clearPin(save: writesState)
         }
         if sessionHistoryIndex + 1 < sessionHistory.count {
             sessionHistory.removeSubrange((sessionHistoryIndex + 1)..<sessionHistory.count)
@@ -1630,7 +1643,7 @@ final class RotationEngine {
     }
 
     private func saveReadingStateIfAllowed() {
-        guard persistChanges else { return }
+        guard writesState else { return }
         do {
             try LibraryStore.saveReadingState(readingState)
         } catch {
@@ -1644,7 +1657,7 @@ final class RotationEngine {
         guard let cur = currentPoem else { return }
         switch option {
         case .none:
-            clearPin(save: persistChanges)
+            clearPin(save: writesState)
         case .minutes(let mins):
             readingState.pinnedPoemKey = cur.key
             readingState.pinUntilManual = false
@@ -1687,7 +1700,7 @@ final class RotationEngine {
     private func checkPinExpiration() {
         guard readingState.pinnedPoemKey != nil, !readingState.pinUntilManual else { return }
         if let exp = readingState.pinExpiresAt, exp <= Date() {
-            clearPin(save: persistChanges)
+            clearPin(save: writesState)
         }
     }
 
@@ -1700,7 +1713,7 @@ final class RotationEngine {
         let delay = max(1.0, exp.timeIntervalSinceNow)
         pinExpireTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             guard let self else { return }
-            self.clearPin(save: self.persistChanges)
+            self.clearPin(save: self.writesState)
             if !self.isEffectivelyPaused {
                 self.next(isManual: false)
             } else {
@@ -1758,13 +1771,24 @@ final class RotationEngine {
         }
     }
 
+    /// Keeps the displayed poem stable while the user is dragging a text
+    /// selection or interacting with its context menu.  Clearing this flag
+    /// restores whatever pause/rotation state was configured before (the
+    /// timer is only rescheduled when not otherwise paused).
+    func setSelectionInteractionPaused(_ paused: Bool) {
+        if isSelectionInteractionPaused != paused {
+            isSelectionInteractionPaused = paused
+            rescheduleTimer()
+        }
+    }
+
     // MARK: - Settings & Timer
 
     func updateOffsetsOnly(right: Double, top: Double) {
         settings.right = right
         settings.top = top
         settings = settings.clamped()
-        if persistChanges {
+        if writesState {
             do {
                 try LibraryStore.saveSettings(settings)
             } catch {
@@ -1789,7 +1813,7 @@ final class RotationEngine {
         // Persist before applying any visible side effect.  A failed write must
         // not leave the UI claiming a setting that will silently revert on the
         // next launch (the RC2 stale-switch bug).
-        if persistChanges {
+        if writesState {
             do {
                 try LibraryStore.saveSettings(settings)
             } catch {
@@ -1815,7 +1839,7 @@ final class RotationEngine {
 
         if settings.seasonalSelection != oldSeasonalSelection {
             if settings.seasonalSelection {
-                if persistChanges {
+                if writesState {
                     seasonalIndex.rebuildAsync(poems: allPoems)
                 } else {
                     seasonalIndex.rebuildSync(poems: allPoems)

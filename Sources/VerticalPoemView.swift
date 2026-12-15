@@ -9,13 +9,30 @@ struct VerticalPoemLayout {
     /// view for long titles and small cards.
     static var contentDownshiftOverride: CGFloat?
 
+    enum ColumnRole: Equatable {
+        case meta
+        case body(Int)
+        case title
+    }
+
     struct ColumnDescriptor {
         let attributed: NSAttributedString
         let strokeAttributed: NSAttributedString?
         let rect: CGRect
+        let role: ColumnRole
+    }
+
+    struct GlyphBox {
+        let columnIndex: Int
+        let lineIndex: Int
+        let charIndex: Int   // UTF-16 offset in the joined bodyText (includes "\n" separators)
+        let charLength: Int
+        let rect: CGRect
     }
 
     let columns: [ColumnDescriptor]
+    let bodyText: String
+    let bodyGlyphBoxes: [GlyphBox]
     let contentSize: NSSize
     let sealOriginInView: NSPoint
     let favoriteHeartRect: CGRect?
@@ -147,7 +164,8 @@ struct VerticalPoemLayout {
         built.append(ColumnDescriptor(
             attributed: metaAttr,
             strokeAttributed: metaStroke,
-            rect: CGRect(x: metaColX, y: metaY, width: metaColWidth, height: metaH)
+            rect: CGRect(x: metaColX, y: metaY, width: metaColWidth, height: metaH),
+            role: .meta
         ))
         xCursor += metaColWidth + bodyToMetaGap
 
@@ -157,7 +175,8 @@ struct VerticalPoemLayout {
             built.append(ColumnDescriptor(
                 attributed: col.fill,
                 strokeAttributed: col.stroke,
-                rect: CGRect(x: xCursor, y: contentTopY - col.h, width: bodyColWidth, height: col.h)
+                rect: CGRect(x: xCursor, y: contentTopY - col.h, width: bodyColWidth, height: col.h),
+                role: .body(idx)
             ))
             xCursor += bodyColWidth
             if idx > 0 {
@@ -170,14 +189,94 @@ struct VerticalPoemLayout {
             built.append(ColumnDescriptor(
                 attributed: titleAttr,
                 strokeAttributed: titleStroke,
-                rect: CGRect(x: xCursor, y: contentTopY - titleH, width: titleColWidth, height: titleH)
+                rect: CGRect(x: xCursor, y: contentTopY - titleH, width: titleColWidth, height: titleH),
+                role: .title
             ))
             xCursor += titleColWidth
         }
         xCursor += 4
 
+        // Build a linear selection text (visible vertical lines joined by
+        // meaningful newlines) and per-glyph boxes for body columns only.
+        // Title, colophon/seal column and favorite heart never enter selection.
+        let bodyText = lines.joined(separator: "\n")
+        var lineStarts: [Int] = []
+        var running = 0
+        for (idx, line) in lines.enumerated() {
+            lineStarts.append(running)
+            running += (line as NSString).length
+            if idx < lines.count - 1 { running += 1 }
+        }
+        var boxesByKey: [String: GlyphBox] = [:]
+        var orderedKeys: [String] = []
+        for (columnIndex, column) in built.enumerated() {
+            guard case .body(let lineIndex) = column.role, lineIndex < lines.count else { continue }
+            let line = lines[lineIndex]
+            let nsLine = line as NSString
+            let frameAttrs = [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary
+            let path = CGPath(rect: column.rect, transform: nil)
+            let setter = CTFramesetterCreateWithAttributedString(column.attributed)
+            let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: column.attributed.length), path, frameAttrs)
+            let ctLines = CTFrameGetLines(frame) as? [CTLine] ?? []
+            var origins = [CGPoint](repeating: .zero, count: ctLines.count)
+            CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+            for (lineIdx, ctLine) in ctLines.enumerated() {
+                let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
+                for run in runs {
+                    let count = CTRunGetGlyphCount(run)
+                    guard count > 0 else { continue }
+                    var glyphs = [CGGlyph](repeating: 0, count: count)
+                    var positions = [CGPoint](repeating: .zero, count: count)
+                    var indices = [CFIndex](repeating: 0, count: count)
+                    CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &glyphs)
+                    CTRunGetPositions(run, CFRange(location: 0, length: 0), &positions)
+                    CTRunGetStringIndices(run, CFRange(location: 0, length: 0), &indices)
+                    let runAttrs = CTRunGetAttributes(run) as NSDictionary
+                    let runFont = runAttrs[kCTFontAttributeName] as! CTFont
+                    for j in 0..<count {
+                        let charIdx = Int(indices[j])
+                        guard charIdx >= 0, charIdx < nsLine.length else { continue }
+                        var glyph = glyphs[j]
+                        var bounds = CGRect.zero
+                        CTFontGetBoundingRectsForGlyphs(runFont, .horizontal, &glyph, &bounds, 1)
+                        bounds = bounds.standardized
+                        let sequence = nsLine.rangeOfComposedCharacterSequence(at: charIdx)
+                        let absolute = lineStarts[lineIndex] + sequence.location
+                        let rect = CGRect(
+                            x: column.rect.minX + origins[lineIdx].x + positions[j].x + bounds.minX,
+                            y: column.rect.minY + origins[lineIdx].y + positions[j].y + bounds.minY,
+                            width: max(2, bounds.width),
+                            height: max(2, bounds.height)
+                        )
+                        let key = "\(columnIndex)-\(lineIndex)-\(sequence.location)"
+                        if let existing = boxesByKey[key] {
+                            boxesByKey[key] = GlyphBox(
+                                columnIndex: existing.columnIndex,
+                                lineIndex: existing.lineIndex,
+                                charIndex: existing.charIndex,
+                                charLength: existing.charLength,
+                                rect: existing.rect.union(rect)
+                            )
+                        } else {
+                            boxesByKey[key] = GlyphBox(
+                                columnIndex: columnIndex,
+                                lineIndex: lineIndex,
+                                charIndex: absolute,
+                                charLength: sequence.length,
+                                rect: rect
+                            )
+                            orderedKeys.append(key)
+                        }
+                    }
+                }
+            }
+        }
+        let bodyGlyphBoxes = orderedKeys.compactMap { boxesByKey[$0] }
+
         return VerticalPoemLayout(
             columns: built,
+            bodyText: bodyText,
+            bodyGlyphBoxes: bodyGlyphBoxes,
             contentSize: NSSize(width: ceil(xCursor), height: ceil(totalHeight)),
             sealOriginInView: sealOrigin,
             favoriteHeartRect: heartRect,
@@ -205,15 +304,224 @@ struct VerticalPoemLayout {
 
 /// Renders eligible 5-char and 7-char classical Chinese poems using CoreText native vertical layout
 /// (right-to-left columns, top-to-bottom glyphs, vertical punctuation forms, and optional dual-pass outline).
-final class VerticalPoemView: NSView {
+final class VerticalPoemView: NSView, NSMenuDelegate {
     private var currentLayout: VerticalPoemLayout?
     private var currentPalette: PoemAttributedBuilder.Palette?
-    private let favoriteHeartColor: NSColor = NSColor(srgbRed: 0.851, green: 0.290, blue: 0.220, alpha: 0.95)
 
     var contentSize: NSSize { currentLayout?.contentSize ?? .zero }
     var sealOriginInView: NSPoint { currentLayout?.sealOriginInView ?? .zero }
     var customAccessibilityLabel: String = ""
     private var accessibilityFullText: String = ""
+
+    // MARK: - In-place text selection (vertical RTL columns, visible body only)
+
+    var allowsTextSelection = false
+    var allowsExcerptExtraction = true
+    var onSelectionInteractionChanged: ((Bool) -> Void)?
+    var onExtractSelection: ((String) -> Void)?
+    var onFallbackMenu: ((NSEvent) -> NSMenu?)?
+    private(set) var selectionAnchor: Int = 0
+    private(set) var selectionCurrent: Int = 0
+    private var isDraggingSelection = false
+    private var selectionInteractionActive = false
+    private var selectionMenuTracking = false
+
+    var selectedRange: NSRange {
+        let length = ((currentLayout?.bodyText ?? "") as NSString).length
+        let lo = min(max(0, min(selectionAnchor, selectionCurrent)), length)
+        let hi = min(max(0, max(selectionAnchor, selectionCurrent)), length)
+        return NSRange(location: lo, length: max(0, hi - lo))
+    }
+
+    var hasSelection: Bool { selectedRange.length > 0 }
+
+    var selectedText: String {
+        let range = selectedRange
+        guard range.length > 0, let layout = currentLayout else { return "" }
+        return (layout.bodyText as NSString).substring(with: range)
+    }
+
+    func clearSelection() {
+        let changed = selectionAnchor != 0 || selectionCurrent != 0
+        selectionAnchor = 0
+        selectionCurrent = 0
+        isDraggingSelection = false
+        if changed { needsDisplay = true }
+        endSelectionInteractionIfNeeded()
+    }
+
+    private func beginSelectionInteraction() {
+        guard !selectionInteractionActive else { return }
+        selectionInteractionActive = true
+        onSelectionInteractionChanged?(true)
+    }
+
+    private func endSelectionInteractionIfNeeded() {
+        guard selectionInteractionActive, !isDraggingSelection, !selectionMenuTracking else { return }
+        selectionInteractionActive = false
+        onSelectionInteractionChanged?(false)
+    }
+
+    func selectionRects() -> [NSRect] {
+        let range = selectedRange
+        guard range.length > 0, let layout = currentLayout else { return [] }
+        let end = NSMaxRange(range)
+        return layout.bodyGlyphBoxes.compactMap { box in
+            let boxEnd = box.charIndex + box.charLength
+            return box.charIndex < end && boxEnd > range.location ? box.rect : nil
+        }
+    }
+
+    private func selectionBaselinePoint() -> NSPoint {
+        guard let first = selectionRects().first else { return .zero }
+        return NSPoint(x: first.midX, y: first.midY)
+    }
+
+    private func selectionHitIndex(at point: NSPoint, requireGlyphHit: Bool) -> Int? {
+        guard let layout = currentLayout, !layout.bodyGlyphBoxes.isEmpty else { return nil }
+        let boxes = layout.bodyGlyphBoxes
+        if requireGlyphHit {
+            let hit = boxes.contains { $0.rect.insetBy(dx: -3, dy: -3).contains(point) }
+            if !hit { return nil }
+        }
+        var best: VerticalPoemLayout.GlyphBox?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for box in boxes {
+            let dx = max(max(box.rect.minX - point.x, 0), point.x - box.rect.maxX)
+            let dy = max(max(box.rect.minY - point.y, 0), point.y - box.rect.maxY)
+            let distance = dx * dx + dy * dy
+            if distance < bestDistance {
+                bestDistance = distance
+                best = box
+            }
+        }
+        guard let box = best else { return nil }
+        // AppKit non-flipped coordinates: vertical text runs top -> bottom
+        // (decreasing y).  Above the midpoint inserts before, below after.
+        let insertAfter: Bool
+        if point.y > box.rect.maxY {
+            insertAfter = false
+        } else if point.y < box.rect.minY {
+            insertAfter = true
+        } else {
+            insertAfter = point.y < box.rect.midY
+        }
+        return insertAfter ? box.charIndex + box.charLength : box.charIndex
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard allowsTextSelection else {
+            return onFallbackMenu?(event) ?? super.menu(for: event)
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        if hasSelection, selectionRects().contains(where: { $0.insetBy(dx: -3, dy: -3).contains(point) }) {
+            selectionMenuTracking = true
+            beginSelectionInteraction()
+            return PoementTextSelection.makeMenu(
+                target: self,
+                allowExtract: allowsExcerptExtraction && !selectedText.isEmpty,
+                extractAction: #selector(extractSelectionMenuAction(_:)),
+                copyAction: #selector(copySelectionMenuAction(_:)),
+                lookupAction: #selector(lookupSelectionMenuAction(_:)),
+                delegate: self
+            )
+        }
+        if hasSelection { clearSelection() }
+        return onFallbackMenu?(event) ?? super.menu(for: event)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        selectionMenuTracking = false
+        endSelectionInteractionIfNeeded()
+    }
+
+    @objc private func extractSelectionMenuAction(_ sender: Any?) {
+        guard allowsExcerptExtraction else { return }
+        let text = selectedText
+        guard !text.isEmpty else { return }
+        onExtractSelection?(text)
+    }
+
+    @objc private func copySelectionMenuAction(_ sender: Any?) {
+        let text = selectedText
+        guard !text.isEmpty else { return }
+        PoementTextSelection.copyToPasteboard(text)
+    }
+
+    @objc private func lookupSelectionMenuAction(_ sender: Any?) {
+        let text = selectedText
+        guard !text.isEmpty else { return }
+        PoementTextSelection.lookup(text, in: self, baselinePoint: selectionBaselinePoint())
+    }
+
+    // When this view is selectable, AppKit must not start a background
+    // window drag before the view sees mouse-down; otherwise an unlocked
+    // desktop card would move instead of selecting text.  A drag that starts
+    // on blank body area forwards to performWindowDrag explicitly below when
+    // the window is unlocked (isMovableByWindowBackground).
+    override var mouseDownCanMoveWindow: Bool {
+        allowsTextSelection ? false : super.mouseDownCanMoveWindow
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard allowsTextSelection else {
+            super.mouseDown(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let index = selectionHitIndex(at: point, requireGlyphHit: true) else {
+            if hasSelection { clearSelection() }
+            if let window, window.isMovableByWindowBackground {
+                window.performDrag(with: event)
+            } else {
+                super.mouseDown(with: event)
+            }
+            return
+        }
+        selectionAnchor = index
+        selectionCurrent = index
+        isDraggingSelection = true
+        beginSelectionInteraction()
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isDraggingSelection else {
+            super.mouseDragged(with: event)
+            return
+        }
+        _ = autoscroll(with: event)
+        let point = convert(event.locationInWindow, from: nil)
+        if let index = selectionHitIndex(at: point, requireGlyphHit: false), index != selectionCurrent {
+            selectionCurrent = index
+            needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if isDraggingSelection {
+            isDraggingSelection = false
+            endSelectionInteractionIfNeeded()
+            needsDisplay = true
+        } else {
+            super.mouseUp(with: event)
+        }
+    }
+
+    #if POEMENT_SELF_TESTS
+    var testingBodyGlyphBoxes: [VerticalPoemLayout.GlyphBox] { currentLayout?.bodyGlyphBoxes ?? [] }
+    var testingBodyText: String { currentLayout?.bodyText ?? "" }
+    func testingGlyphCenter(forCharacterIndex index: Int) -> NSPoint? {
+        guard let box = currentLayout?.bodyGlyphBoxes.first(where: { index >= $0.charIndex && index < $0.charIndex + $0.charLength }) else { return nil }
+        return NSPoint(x: box.rect.midX, y: box.rect.midY)
+    }
+    func testingSelectCharacters(from start: Int, to end: Int) {
+        let length = ((currentLayout?.bodyText ?? "") as NSString).length
+        selectionAnchor = max(0, min(start, length))
+        selectionCurrent = max(0, min(end, length))
+        needsDisplay = true
+    }
+    #endif
 
     override var isFlipped: Bool { false }
 
@@ -251,10 +559,18 @@ final class VerticalPoemView: NSView {
             palette: palette,
             minimalMode: minimalMode
         )
+        let previousBody = currentLayout?.bodyText
         currentLayout = built
         currentPalette = palette
         customAccessibilityLabel = built.accessibilityLabel
         accessibilityFullText = built.accessibilityFullText
+        if previousBody != nil && previousBody != built.bodyText {
+            let hadSelection = selectionAnchor != 0 || selectionCurrent != 0 || isDraggingSelection
+            selectionAnchor = 0
+            selectionCurrent = 0
+            isDraggingSelection = false
+            if hadSelection { endSelectionInteractionIfNeeded() }
+        }
         invalidateIntrinsicContentSize()
         needsDisplay = true
     }
@@ -264,6 +580,20 @@ final class VerticalPoemView: NSView {
               let palette = currentPalette,
               let layout = currentLayout else { return }
         let frameAttrs = [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary
+
+        if hasSelection {
+            let rects = selectionRects()
+            if !rects.isEmpty {
+                NSColor.controlAccentColor.withAlphaComponent(0.34).setFill()
+                for rect in rects {
+                    NSBezierPath(
+                        roundedRect: rect.insetBy(dx: -1.5, dy: -1.5),
+                        xRadius: 3.5,
+                        yRadius: 3.5
+                    ).fill()
+                }
+            }
+        }
 
         for col in layout.columns {
             let path = CGPath(rect: col.rect, transform: nil)
@@ -294,7 +624,7 @@ final class VerticalPoemView: NSView {
             para.alignment = .center
             var attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: layout.favoriteHeartFontSize),
-                .foregroundColor: favoriteHeartColor,
+                .foregroundColor: palette.heartColor,
                 .paragraphStyle: para
             ]
             if palette.useOutline && palette.shadowAlpha > 0 {

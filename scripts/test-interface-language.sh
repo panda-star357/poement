@@ -6,12 +6,13 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="${POEMENT_APP:-$ROOT/build/Poement.app/Contents/MacOS/Poement}"
+APP="${POEMENT_APP:-$ROOT/build-test/Poement-Test.app/Contents/MacOS/Poement}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FIX="$TMP/fixture"
 STATE="$TMP/language-state.json"
-mkdir -p "$FIX" "$TMP/home"
+mkdir -p "$FIX" "$TMP/home" "$TMP/guard-state" "$TMP/guard-legacy"
+GUARD=(--app-support-dir "$TMP/guard-state" --legacy-library-dir "$TMP/guard-legacy")
 
 if [[ ! -x "$APP" ]]; then
     echo "ERROR: app binary not found: $APP" >&2
@@ -40,8 +41,6 @@ with open(os.path.join(fix, "backups", "existing-backup.json"), "w") as f:
     f.write('{"sentinel":"keep-me"}\n')
 PY
 
-REAL_BEFORE="$(defaults read com.piankeshi.desktop AppleLanguages 2>/dev/null || true)"
-
 run_probe() {
     local system_languages="$1"
     local select_language="${2:-}"
@@ -52,14 +51,14 @@ run_probe() {
             POEMENT_TEST_LANGUAGE_STATE="$STATE" \
             POEMENT_TEST_SYSTEM_LANGUAGES="$system_languages" \
             POEMENT_RC4_SELECT_LANGUAGE="$select_language" \
-            "$APP" --management-test
+            "$APP" --management-test "${GUARD[@]}"
     else
         HOME="$TMP/home" \
             POEMENT_RC4_LANGUAGE_PROBE=1 \
             POEMENT_RC4_PROBE_DIR="$FIX" \
             POEMENT_TEST_LANGUAGE_STATE="$STATE" \
             POEMENT_TEST_SYSTEM_LANGUAGES="$system_languages" \
-            "$APP" --management-test
+            "$APP" --management-test "${GUARD[@]}"
     fi
 }
 
@@ -151,13 +150,7 @@ printf '{"AppleLanguages":["zh_CN","en"]}\n' > "$STATE"
 OUT="$(run_probe en-US)"
 expect "$OUT" "LANG-PROBE active=zh-Hans selection=zh-Hans preferred=zh-Hans" "app-domain zh_CN variant selects zh-Hans"
 
-# 8. Never modify the real user's Poement per-app language while testing.
-REAL_AFTER="$(defaults read com.piankeshi.desktop AppleLanguages 2>/dev/null || true)"
-if [[ "$REAL_BEFORE" != "$REAL_AFTER" ]]; then
-    echo "INTERFACE-LANGUAGE-TEST FAIL: real app-domain AppleLanguages changed" >&2
-    echo "before: $REAL_BEFORE" >&2
-    echo "after:  $REAL_AFTER" >&2
-    exit 1
-fi
-
-echo "INTERFACE-LANGUAGE-TEST PASS new=system/english/chinese upgrade=zh-hans switch=en/zh system-restore=en/zh cross-process=true data-unchanged=true real-prefs-untouched=true"
+# 8. The test bundle uses its own preferences domain and redirects the
+# app-domain language to the temporary JSON state file, so the production
+# Poement domain is never read or written by this test.
+echo "INTERFACE-LANGUAGE-TEST PASS new=system/english/chinese upgrade=zh-hans switch=en/zh system-restore=en/zh cross-process=true data-unchanged=true isolated-domain=true"

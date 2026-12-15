@@ -36,14 +36,14 @@ contentTopY = topY - contentDownshift
 
 ## 对照截图
 
-- 合并对照：`docs/images/vertical-before-after.png`
+- 合并对照：`docs/images/archive/vertical-before-after.png`
 - 单张：
-  - `docs/images/vertical/vertical-before-xiangsi.png`
-  - `docs/images/vertical/vertical-after-xiangsi.png`
-  - `docs/images/vertical/vertical-before-fengqiao.png`
-  - `docs/images/vertical/vertical-after-fengqiao.png`
-  - `docs/images/vertical/vertical-before-chunwang.png`
-  - `docs/images/vertical/vertical-after-chunwang.png`
+  - `docs/images/archive/vertical/vertical-before-xiangsi.png`
+  - `docs/images/archive/vertical/vertical-after-xiangsi.png`
+  - `docs/images/archive/vertical/vertical-before-fengqiao.png`
+  - `docs/images/archive/vertical/vertical-after-fengqiao.png`
+  - `docs/images/archive/vertical/vertical-before-chunwang.png`
+  - `docs/images/archive/vertical/vertical-after-chunwang.png`
 
 复跑：
 

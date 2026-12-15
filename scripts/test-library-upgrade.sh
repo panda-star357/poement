@@ -6,17 +6,17 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="${POEMENT_APP:-$ROOT/build/Poement.app/Contents/MacOS/Poement}"
+APP="${POEMENT_APP:-$ROOT/build-test/Poement-Test.app/Contents/MacOS/Poement}"
 OLD_PUBLIC="${POEMENT_OLD_PUBLIC:-}"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-mkdir -p "$TMP/home"
+mkdir -p "$TMP/home" "$TMP/guard-state" "$TMP/guard-legacy"
 
 if [[ ! -x "$APP" ]]; then
     echo "ERROR: app binary not found: $APP" >&2
-    echo "Run ./build.sh first, or set POEMENT_APP." >&2
+    echo "Run ./build.sh --test first, or set POEMENT_APP." >&2
     exit 1
 fi
 
@@ -49,6 +49,8 @@ run_scenario() {
         --library-upgrade-test "$scenario" \
         --test-root "$TMP" \
         --old-public "$OLD_PUBLIC" \
+        --app-support-dir "$TMP/guard-state" \
+        --legacy-library-dir "$TMP/guard-legacy" \
         "$@"; then
         pass=$((pass + 1))
     else
@@ -91,6 +93,7 @@ run_scenario fail-rollback
 run_scenario resume-after-rollback
 run_scenario interrupt
 run_scenario resume
+run_scenario resume-again
 run_scenario resume-nochange
 run_scenario concurrent-before
 run_scenario concurrent-after
@@ -98,6 +101,17 @@ run_scenario concurrent-restart
 mkdir -p "$TMP/custom-dir"
 run_scenario custom --custom-library-dir "$TMP/custom-dir"
 run_scenario symlink
+run_scenario backup-ops
+run_scenario prune-old-new
+run_scenario prune-old-new-fail-verify
+run_scenario prune-cleanup-fail
+run_scenario force-recover-commit
+run_scenario force-recover-precommit
+run_scenario force-recover-unknown
+run_scenario force-recover-corrupt
+run_scenario force-recover-mismatch
+run_scenario force-concurrent-before
+run_scenario protected-old-backup
 
 echo
 echo "Library upgrade matrix: ${pass} passed, ${fail} failed"

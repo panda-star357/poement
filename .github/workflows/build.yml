@@ -14,18 +14,16 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # The v1.6.0 upgrade test reads the real old library bytes from the
-          # release tag.  Fetch tags so the test remains deterministic offline.
+          # Upgrade tests read the real old library bytes from the v1.6.0 tag.
           fetch-depth: 0
 
       - name: Privacy scan
         run: |
-          chmod +x scripts/privacy-scan.sh scripts/test-privacy-scan.sh
           ./scripts/privacy-scan.sh
           ./scripts/test-privacy-scan.sh
 
@@ -44,14 +42,10 @@ jobs:
             --report-json build/library-quality-report.json
 
       - name: Prove quality gate rejects bad samples
-        run: |
-          chmod +x scripts/test-library-check.sh
-          ./scripts/test-library-check.sh
+        run: ./scripts/test-library-check.sh
 
-      - name: Build Universal macOS App
-        run: |
-          chmod +x build.sh scripts/build-dmg.sh scripts/test-library-upgrade.sh scripts/test-library-watch.sh scripts/test-default-startup.sh scripts/test-excerpt.sh scripts/test-management.sh scripts/test-legacy-recycle.sh scripts/test-rc2.sh scripts/test-privacy-scan.sh scripts/verify-artifacts-privacy.sh
-          ./build.sh --universal --zip --pkg --dmg
+      - name: Build Universal macOS Release App
+        run: ./build.sh --universal --zip --pkg --dmg
 
       - name: Verify bundled library manifest
         run: |
@@ -60,59 +54,30 @@ jobs:
             --data build/Poement.app/Contents/Resources/DefaultLibrary/public-poems.json \
             --notices build/Poement.app/Contents/Resources/DefaultLibrary/THIRD-PARTY-NOTICES.txt
 
-      - name: Run Self-Test (Clean Public Library)
-        timeout-minutes: 5
-        run: |
-          ./build/Poement.app/Contents/MacOS/Poement --self-test --library-dir ./data
+      - name: Reverse-check release binary (both architectures)
+        run: ./scripts/verify-release-binary.sh build/Poement.app
 
-      - name: Run Public-Library Upgrade Matrix
-        timeout-minutes: 10
-        run: ./scripts/test-library-upgrade.sh
-
-      - name: Run File-Watcher Integration Test
-        timeout-minutes: 3
-        run: ./scripts/test-library-watch.sh
-
-      - name: Run Default Startup Path Test
-        timeout-minutes: 3
-        run: |
-          chmod +x scripts/test-default-startup.sh
-          ./scripts/test-default-startup.sh
-
-      - name: Run Private Excerpt Test
-        timeout-minutes: 5
-        run: |
-          chmod +x scripts/test-excerpt.sh
-          ./scripts/test-excerpt.sh
-
-      - name: Run RC2 Regression Suite
-        timeout-minutes: 15
-        run: |
-          chmod +x scripts/test-rc2.sh scripts/test-privacy-scan.sh
-          ./scripts/test-rc2.sh
-
-      - name: Run Management Regression
-        timeout-minutes: 8
-        run: |
-          chmod +x scripts/test-management.sh
-          ./scripts/test-management.sh
+      - name: Release isolated startup and functional smoke
+        run: ./scripts/test-release-smoke.sh build/Poement.app
 
       - name: Verify installer payload
         run: |
           cd build
+          rm -rf expanded
           pkgutil --expand-full Poement-macos-universal.pkg expanded
           app=expanded/Payload/Poement.app
           codesign --verify --deep --strict "$app"
           archs="$(lipo -archs "$app/Contents/MacOS/Poement")"
           grep -qw arm64 <<< "$archs"
           grep -qw x86_64 <<< "$archs"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "1.7.0"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = "1.7.0"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "1.7.1"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = "1.7.1"
           test -f "$app/Contents/Resources/DefaultLibrary/public-poems.json"
           test -f "$app/Contents/Resources/DefaultLibrary/public-library-manifest.json"
           test -f "$app/Contents/Resources/DefaultLibrary/THIRD-PARTY-NOTICES.txt"
           diff -r Poement.app "$app"
           test -z "$(find "$app" \( -name my-poems.json -o -name 'my-poems-*.json' -o -name settings.json -o -name favorites.json -o -name reading-state.json -o -name last-import.json -o -name public-library-state.json -o -name public-library-upgrade.json -o -name 'public-library-backups' -o -name excerpts.json -o -name 'excerpts-*.json' -o -name revisit-state.json -o -name poem-preferences.json -o -name recycle-bin.json -o -name 'recycle-bin-*.json' -o -name '.*.tmp.*' -o -name backups -o -iname '*.tt[fc]' -o -iname '*.ot[fc]' \))"
+          rm -rf expanded
 
       - name: Verify ZIP payload
         run: |
@@ -125,23 +90,27 @@ jobs:
           archs="$(lipo -archs "$app/Contents/MacOS/Poement")"
           grep -qw arm64 <<< "$archs"
           grep -qw x86_64 <<< "$archs"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "1.7.0"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "1.7.1"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = "1.7.1"
           test -f "$app/Contents/Resources/DefaultLibrary/public-library-manifest.json"
           test -f "$app/Contents/Resources/DefaultLibrary/THIRD-PARTY-NOTICES.txt"
           test -z "$(find "$app" \( -name my-poems.json -o -name 'my-poems-*.json' -o -name settings.json -o -name favorites.json -o -name reading-state.json -o -name last-import.json -o -name public-library-state.json -o -name public-library-upgrade.json -o -name 'public-library-backups' -o -name excerpts.json -o -name 'excerpts-*.json' -o -name revisit-state.json -o -name poem-preferences.json -o -name recycle-bin.json -o -name 'recycle-bin-*.json' -o -name '.*.tmp.*' -o -name backups -o -iname '*.tt[fc]' -o -iname '*.ot[fc]' \))"
+          rm -rf zip-check
 
       - name: Verify DMG payload
         run: |
           cd build
           hdiutil verify Poement-macos-universal.dmg
           mount_point="$RUNNER_TEMP/poement-dmg"
+          rm -rf "$mount_point"
           mkdir -p "$mount_point"
           hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount_point" Poement-macos-universal.dmg
           codesign --verify --deep --strict "$mount_point/Poement.app"
           test -L "$mount_point/Applications"
           test -f "$mount_point/.background/background.png"
           test -z "$(find "$mount_point" -maxdepth 1 -name '*.textClipping')"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mount_point/Poement.app/Contents/Info.plist")" = "1.7.0"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mount_point/Poement.app/Contents/Info.plist")" = "1.7.1"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$mount_point/Poement.app/Contents/Info.plist")" = "1.7.1"
           test -f "$mount_point/Poement.app/Contents/Resources/DefaultLibrary/public-library-manifest.json"
           test -f "$mount_point/Poement.app/Contents/Resources/DefaultLibrary/THIRD-PARTY-NOTICES.txt"
           test -z "$(find "$mount_point/Poement.app" \( -name my-poems.json -o -name 'my-poems-*.json' -o -name settings.json -o -name favorites.json -o -name reading-state.json -o -name last-import.json -o -name public-library-state.json -o -name public-library-upgrade.json -o -name 'public-library-backups' -o -name excerpts.json -o -name 'excerpts-*.json' -o -name revisit-state.json -o -name poem-preferences.json -o -name recycle-bin.json -o -name 'recycle-bin-*.json' -o -name '.*.tmp.*' -o -name backups -o -iname '*.tt[fc]' -o -iname '*.ot[fc]' \))"
@@ -151,15 +120,54 @@ jobs:
           hdiutil detach "$mount_point"
 
       - name: Verify artifact privacy
-        run: |
-          chmod +x scripts/verify-artifacts-privacy.sh
-          ./scripts/verify-artifacts-privacy.sh
+        run: ./scripts/verify-artifacts-privacy.sh build
 
-      - name: Checksums
+      - name: Prove privacy scan rejects bad samples in unpacked packages
+        run: ./scripts/test-artifact-privacy-bad-samples.sh build
+
+      - name: Checksums (relative paths)
         run: |
           cd build
-          shasum -a 256 Poement-macos-universal.{dmg,pkg,zip} > SHA256SUMS.txt
+          shasum -a 256 Poement-macos-universal.dmg Poement-macos-universal.pkg Poement-macos-universal.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Build non-release Test App
+        run: ./build.sh --test
+
+      - name: Run Self-Test (Clean Public Library, test build)
+        timeout-minutes: 5
+        run: |
+          TMP_GUARD="$(mktemp -d)"
+          mkdir -p "$TMP_GUARD/state" "$TMP_GUARD/legacy"
+          ./build-test/Poement-Test.app/Contents/MacOS/Poement --self-test \
+            --library-dir ./data \
+            --app-support-dir "$TMP_GUARD/state" \
+            --legacy-library-dir "$TMP_GUARD/legacy"
+          rm -rf "$TMP_GUARD"
+
+      - name: Run File-Watcher Integration Test (test build)
+        timeout-minutes: 3
+        run: ./scripts/test-library-watch.sh
+
+      - name: Run Default Startup Path Test (test build)
+        timeout-minutes: 3
+        run: ./scripts/test-default-startup.sh
+
+      - name: Run Management Regression (test build)
+        timeout-minutes: 12
+        run: ./scripts/test-management.sh
+
+      - name: Run Interface Language Regression (test build)
+        timeout-minutes: 5
+        run: ./scripts/test-interface-language.sh
+
+      - name: Run App-Domain Language and Restart Test (test build)
+        timeout-minutes: 5
+        run: ./scripts/test-interface-language-appdomain.sh
+
+      - name: Run RC2 Regression Suite (excerpt + upgrade matrix once, test build)
+        timeout-minutes: 20
+        run: ./scripts/test-rc2.sh
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
@@ -184,35 +192,20 @@ jobs:
           fail_on_unmatched_files: true
           body: |
             **macOS 14+ · Apple Silicon & Intel**
-            **v1.7.0「拾句与重逢」**
+            **v1.7.1「静读 / Quiet Reading」**
 
-            - **私人诗摘**：保存诗句摘录、查看和管理私人诗摘，并保留摘录与原诗的来源关联。
-            - **诗库管理**：收藏、不再轮播、隐藏此诗、私人诗回收站、侧边栏管理分组，以及批量操作与 ⌘Z 撤销。
-            - **偶遇旧摘（默认关闭）**：仅在你手动开启后，偶尔展示过去摘下的诗句（可能含私人内容）；关闭后立即撤下，新安装与升级均默认关闭。
-            - **界面语言**：菜单栏印章 →「界面语言」提供「跟随系统」「简体中文」「English」三项单选；选择后**下次启动生效**，不自动退出当前程序，只写入 Poement 自己的应用域，不改系统全局语言。
-            - 保留公版诗库安全升级与并发保护、系统查词、竖排版心、批量导入与撤销、长诗阅读和全部主题。
+            - **全文与诗库阅读修复**：修复 macOS 27 上部分构建（链接 macOS 15 SDK）全文阅读与诗库阅读正文整片空白、短诗空滚动槽、长诗有滑块无文字的问题；显式计算阅读文本文档视图宽度与高度并在缩放时重排。
+            - **桌面诗卡原地选句**：直接在桌面诗卡正文拖选文字（横排/竖排、双语、滚动长诗、组合字符），右键选区提供「摘录选文」「复制」「查询」；「查询」调用 macOS 原生词典。无选区或空白处右键保留原菜单；旧摘卡仅提供复制/查询；选句或菜单期间暂停轮播，结束后恢复；换诗/失焦清除选区。不新增常驻按钮或设置。
+            - **公版诗库升级可靠性**：时间优先备份命名并兼容旧哈希优先格式，统一最新查询与保留顺序；只清理可识别且正确归属的普通备份文件，保护当前/引用中的旧备份；清理只在提交后进行且失败不回滚；未完成事务在自动启动与手动强制安装前先安全恢复。
+            - **正式版与测试版分离**：测试源码与测试入口移入 Tests/ 并仅在测试构建编译；默认构建只生成正式产品，`./build.sh --test` 生成独立非发行测试版；正式二进制经双架构反向检查与隔离启动冒烟，CI 同时构建两版并运行回归与界面语言测试。
+            - **界面精修**：阅读正文自动隐藏滚动条；原生心形/勾号/警告/图钉与侧边栏符号；浅深心标参考色 #B83B2A / #C66B57；悬停胶囊深色高对比；连续圆角、危险操作区分、多选居中摘要、私人诗摘元信息不重复标题、偶遇旧摘以摘句为视觉中心。
+            - **文档与展示**：中英文 README 重排，八组正式展示图，1.7.1 双语发布说明与开发文档，更正 1.7.0 说明名称与数据文件清单。
 
-            推荐：下载 DMG，打开后把 Poement 拖入「应用程序」。
-            也可双击 PKG 安装，或解压 ZIP 手动安装。升级前请退出旧版。
-            Homebrew（7+ 首次使用第三方 tap 需先信任一次）：
+            **安装**：推荐下载 DMG 并拖入「应用程序」；也可用 PKG、ZIP 或 Homebrew：
             `brew trust --cask panda-star357/tap/poement`
             `brew install --cask panda-star357/tap/poement`
-            菜单栏印章 →「关于 Poement → 检查更新…」可查看新版本；这是应用唯一的联网路径。
-            [English README](https://github.com/panda-star357/poement/blob/main/README.en.md) · [安装图文说明](https://github.com/panda-star357/poement/blob/main/docs/INSTALL.md)
+            菜单栏印章 →「关于 Poement → 检查更新…」可查看新版本；这是应用唯一联网路径。
+            [English README](https://github.com/panda-star357/poement/blob/main/README.en.md) · [安装说明](https://github.com/panda-star357/poement/blob/main/docs/INSTALL.md) · [完整发布说明](https://github.com/panda-star357/poement/blob/main/docs/RELEASE-NOTES-1.7.1.md)
 
-            **v1.7.0 — Private Excerpts & Reunion**
-
-            - **Private excerpts**: save, view, and manage private excerpts while keeping each excerpt's source association with its original poem.
-            - **Library management**: favorites, exclude from rotation, hide, a private-poem Trash, the sidebar Manage group, and batch actions with ⌘Z undo.
-            - **Revisit Past Excerpts (off by default)**: only after you explicitly enable it does Poement occasionally show previously saved lines that may contain private content; turning it off withdraws them immediately. Off by default for new installs and upgrades.
-            - **Interface language**: menu bar seal → **Interface Language** offers **System Default**, **简体中文**, and **English** (single choice). A change takes effect on the **next launch**, never quits the app automatically, writes only to Poement's own app domain, and never changes the system-wide language.
-            - Preserves safe public-library upgrades with concurrency protection, system Look Up, vertical layout, batch import with undo, long-poem reading, and all themes.
-
-            Recommended: open the DMG and drag Poement into Applications.
-            Homebrew 7 requires trusting the third-party tap once:
-            `brew trust --cask panda-star357/tap/poement`
-            `brew install --cask panda-star357/tap/poement`
-            Use the menu bar seal → **About Poement → Check for Updates…** to check for new versions.
-
-            安装包未签名，应用仅临时签名，未经 Apple 公证。请核对 SHA256SUMS.txt。
+            安装包未使用 Developer ID 签名，应用为 ad-hoc 签名，未经 Apple 公证。请核对 SHA256SUMS.txt。
             Unsigned installer, ad-hoc signed app, no Apple notarization. [Apple guidance](https://support.apple.com/102445).

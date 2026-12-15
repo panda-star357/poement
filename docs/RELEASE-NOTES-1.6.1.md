@@ -1,4 +1,4 @@
-# Poement 1.6.1 发布说明草稿
+# Poement 1.6.1 发布说明 / Release Notes（历史说明，并入 v1.7.0，未单独发布）
 
 ## 中文
 
@@ -21,7 +21,7 @@
 
 **已知限制**：`𡱰` 的影印本/权威校注本复核仍未完成；七首唐诗的其他异文（妆/装、壻/婿、树/戍、上/下、窗/牕、之/夫、令/今、征/徴、邻/隣）按原数据保留。安装包未使用 Developer ID 签名，未经 Apple 公证；请核对 `SHA256SUMS.txt`。
 
-**界面与验证截图**：[私人诗摘](images/private-excerpts.png) · [偶遇旧摘](images/desktop-excerpt.png) · [竖排修改前后](images/vertical-before-after.png) · [全文阅读查词](images/lookup-full-reader-chinese.png) · [诗库阅读查词](images/lookup-library-browser-english.png)
+**界面与验证截图**：[私人诗摘](images/archive/private-excerpts.png) · [偶遇旧摘](images/archive/desktop-excerpt.png) · [竖排修改前后](images/archive/vertical-before-after.png) · [全文阅读查词](images/archive/lookup-full-reader-chinese.png) · [诗库阅读查词](images/archive/lookup-library-browser-english.png)
 
 详细校勘记录：[docs/LIBRARY-CORRECTIONS-1.6.1.md](LIBRARY-CORRECTIONS-1.6.1.md)
 
@@ -47,6 +47,6 @@
 
 **Known limitations**: A photocopy/critical-edition check for `𡱰` is still pending. Other variants in the seven Tang poems (妆/装, 壻/婿, 树/戍, 上/下, 窗/牕, 之/夫, 令/今, 征/徴, 邻/隣) are retained as found. The installer is not Developer ID signed or Apple-notarized; verify `SHA256SUMS.txt`.
 
-**Screenshots**: [Private Excerpts](images/private-excerpts.png) · [Revisit Past Excerpts](images/desktop-excerpt.png) · [Vertical before/after](images/vertical-before-after.png) · [Full-reader Look Up](images/lookup-full-reader-chinese.png) · [Library-browser Look Up](images/lookup-library-browser-english.png)
+**Screenshots**: [Private Excerpts](images/archive/private-excerpts.png) · [Revisit Past Excerpts](images/archive/desktop-excerpt.png) · [Vertical before/after](images/archive/vertical-before-after.png) · [Full-reader Look Up](images/archive/lookup-full-reader-chinese.png) · [Library-browser Look Up](images/archive/lookup-library-browser-english.png)
 
 Full correction record: [docs/LIBRARY-CORRECTIONS-1.6.1.md](LIBRARY-CORRECTIONS-1.6.1.md)

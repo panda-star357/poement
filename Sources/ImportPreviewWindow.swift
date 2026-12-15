@@ -193,10 +193,12 @@ final class ImportPreviewWindow: NSPanel, NSTableViewDataSource, NSTableViewDele
         makeKeyAndOrderFront(nil)
     }
 
+    #if POEMENT_SELF_TESTS
     func selectRowForTesting(_ row: Int) {
         guard candidates.indices.contains(row) else { return }
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
     }
+    #endif
 
     private func reanalyze() {
         let index = existingIndex ?? PoemImporter.buildIndex(existing: [])

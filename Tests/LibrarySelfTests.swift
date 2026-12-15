@@ -189,14 +189,12 @@ private func externalEdit(of data: Data, marker: String) -> Data {
 
 private func newestPublicBackup(in stateDir: URL) -> URL? {
     let dir = stateDir.appendingPathComponent("public-library-backups", isDirectory: true)
-    guard let files = try? FileManager.default.contentsOfDirectory(
-        at: dir,
-        includingPropertiesForKeys: nil,
-        options: [.skipsHiddenFiles]
-    ) else { return nil }
-    return files.filter { $0.lastPathComponent.hasPrefix("public-poems-") }
-        .sorted { $0.lastPathComponent > $1.lastPathComponent }
-        .first
+    return PublicLibraryManager.orderedBackups(in: dir, kind: .publicLibrary).last?.url
+}
+
+private func allPublicBackups(in stateDir: URL) -> [PublicLibraryBackupEntry] {
+    let dir = stateDir.appendingPathComponent("public-library-backups", isDirectory: true)
+    return PublicLibraryManager.orderedBackups(in: dir, kind: .publicLibrary)
 }
 
 private func makeJournal(
@@ -227,6 +225,216 @@ private func makeJournal(
     }
     """
     try writeText(journal, to: stateDir.appendingPathComponent("public-library-upgrade.json"))
+}
+
+// MARK: - Backup naming, ordering and retention checks
+
+private func runBackupOpsChecks(root: URL) -> Bool {
+    let fm = FileManager.default
+    let unit = root.appendingPathComponent("backup-ops-unit", isDirectory: true)
+    let symlinkTarget = unit.appendingPathComponent("symlink-target.txt")
+    try? fm.removeItem(at: unit)
+    do {
+        try fm.createDirectory(at: unit, withIntermediateDirectories: true)
+    } catch {
+        return libAssert(false, "backup-ops: mkdir failed: \(error.localizedDescription)")
+    }
+
+    // 1. Mixed legacy hash-first and current time-first names.  Ordering uses
+    // timestamp + sequence + layout rank; the hash text never decides age.
+    let orderDir = unit.appendingPathComponent("order", isDirectory: true)
+    let fixtures: [(String, String)] = [
+        ("public-poems-aaaaaaaaaaaa-20261215-120000-000-001.json", "legacy-t1-s1"),
+        ("public-poems-20261215-120000-000-001-ffffffffffff.json", "time-t1-s1"),
+        ("public-poems-000000000000-20261215-120000-000-002.json", "legacy-t1-s2"),
+        ("public-poems-aaaaaaaaaaaa-20261215-120001-000-001.json", "legacy-t2-s1"),
+        ("public-poems-20261215-120001-000-001-000000000000.json", "time-t2-s1-zero"),
+        ("public-poems-20261215-120001-000-001-ffffffffffff.json", "time-t2-s1-ffff"),
+    ]
+    let expectedOrder = [
+        "public-poems-aaaaaaaaaaaa-20261215-120000-000-001.json",
+        "public-poems-20261215-120000-000-001-ffffffffffff.json",
+        "public-poems-000000000000-20261215-120000-000-002.json",
+        "public-poems-aaaaaaaaaaaa-20261215-120001-000-001.json",
+        "public-poems-20261215-120001-000-001-000000000000.json",
+        "public-poems-20261215-120001-000-001-ffffffffffff.json",
+    ]
+    do {
+        try fm.createDirectory(at: orderDir, withIntermediateDirectories: true)
+        for (name, marker) in fixtures {
+            try writeText(marker, to: orderDir.appendingPathComponent(name))
+        }
+        // Unrelated files, directories, symlinks, invalid stamps, wrong kind.
+        let unrelatedDir = orderDir.appendingPathComponent("public-poems-20261215-130000-000-001-aaaaaaaaaaaa.json", isDirectory: true)
+        try fm.createDirectory(at: unrelatedDir, withIntermediateDirectories: true)
+        try writeText("do-not-touch", to: symlinkTarget)
+        try fm.createSymbolicLink(
+            at: orderDir.appendingPathComponent("public-poems-20261215-130000-000-002-aaaaaaaaaaaa.json"),
+            withDestinationURL: symlinkTarget
+        )
+        for name in [
+            "public-poems-notes.json",
+            "public-poems-test-backup.json",
+            "public-poems-20261399-120000-000-001-aaaaaaaaaaaa.json",
+            "public-poems-20260230-120000-000-001-aaaaaaaaaaaa.json",
+            "public-poems-20261215-120000-000-001-AAAAAAAAAAAA.json",
+            "public-poems-20261215-120000-000-001-aaaaaaaaaaaa.JSON",
+            "random.txt"
+        ] {
+            try writeText("unrelated", to: orderDir.appendingPathComponent(name))
+        }
+        let noticesName = "THIRD-PARTY-NOTICES-20261215-120000-000-001.txt"
+        try writeText("notices-backup", to: orderDir.appendingPathComponent(noticesName))
+
+        let ordered = PublicLibraryManager.orderedBackups(in: orderDir, kind: .publicLibrary)
+        guard libAssert(ordered.map(\.fileName) == expectedOrder, "backup-ops: mixed ordering unexpected: \(ordered.map(\.fileName))") else { return false }
+        guard libAssert(ordered.map { $0.timestamp }.sorted() == ordered.map { $0.timestamp }, "backup-ops: timestamps not ordered") else { return false }
+        guard libAssert(ordered.last?.fileName == "public-poems-20261215-120001-000-001-ffffffffffff.json", "backup-ops: latest is not the chronological newest") else { return false }
+        // Repeated queries on the same directory are deterministic.
+        let orderedAgain = PublicLibraryManager.orderedBackups(in: orderDir, kind: .publicLibrary)
+        guard libAssert(orderedAgain.map(\.fileName) == expectedOrder, "backup-ops: ordering not deterministic") else { return false }
+        let noticeEntries = PublicLibraryManager.orderedBackups(in: orderDir, kind: .notices)
+        guard libAssert(noticeEntries.map(\.fileName) == [noticesName], "backup-ops: notices ordering polluted") else { return false }
+        guard libAssert(fileData(orderDir.appendingPathComponent(noticesName)) == Data("notices-backup".utf8), "backup-ops: notices content changed") else { return false }
+    } catch {
+        return libAssert(false, "backup-ops: order fixture failed: \(error.localizedDescription)")
+    }
+
+    // 2. Rapid same-millisecond backups get increasing sequence numbers and
+    // exact bytes; pruning protects the referenced old backup and ignores
+    // unrelated entries.
+    let pruneDir = unit.appendingPathComponent("prune", isDirectory: true)
+    do {
+        try fm.createDirectory(at: pruneDir, withIntermediateDirectories: true)
+        let fixed = "20261215-140000-000"
+        PublicLibraryManager.testHooks.fixedTimestamp = fixed
+        defer { PublicLibraryManager.testHooks.fixedTimestamp = nil }
+        var created: [URL] = []
+        var rapidData: [String: Data] = [:]
+        for i in 1...12 {
+            let data = Data("rapid-backup-\(i)".utf8)
+            let url = try PublicLibraryManager.createBackup(of: data, kind: .publicLibrary, in: pruneDir)
+            created.append(url)
+            rapidData[url.lastPathComponent] = data
+            let name = url.lastPathComponent
+            guard libAssert(
+                name.hasPrefix("public-poems-\(fixed)-\(String(format: "%03d", i))-"),
+                "backup-ops: rapid backup \(i) unexpected name \(name)"
+            ) else { return false }
+            let expectedHash = String(PublicLibraryManager.sha256Hex(data).prefix(12))
+            guard libAssert(name.hasSuffix("-\(expectedHash).json"), "backup-ops: rapid backup \(i) hash suffix wrong") else { return false }
+            guard libAssert(fileData(url) == data, "backup-ops: rapid backup \(i) bytes differ") else { return false }
+        }
+        // A candidate path occupied by a symlink must be skipped, never followed.
+        let collisionData = Data("collision-data".utf8)
+        let collisionName = "public-poems-20261215-150000-000-001-\(PublicLibraryManager.sha256Hex(collisionData).prefix(12)).json"
+        let collisionURL = pruneDir.appendingPathComponent(collisionName)
+        let collisionTarget = unit.appendingPathComponent("collision-target.txt")
+        try writeText("collision-target", to: collisionTarget)
+        try fm.createSymbolicLink(at: collisionURL, withDestinationURL: collisionTarget)
+        PublicLibraryManager.testHooks.fixedTimestamp = "20261215-150000-000"
+        let collisionBackup = try PublicLibraryManager.createBackup(of: collisionData, kind: .publicLibrary, in: pruneDir)
+        guard libAssert(collisionBackup.lastPathComponent.hasPrefix("public-poems-20261215-150000-000-002-"), "backup-ops: symlink collision did not advance sequence") else { return false }
+        guard libAssert(isSymlink(collisionURL) && fileData(collisionTarget) == Data("collision-target".utf8), "backup-ops: symlink collision target touched") else { return false }
+        PublicLibraryManager.testHooks.fixedTimestamp = fixed
+
+        // Ancient backup with the largest possible hash prefix and a valid
+        // notices backup, an unknown file, a directory and a symlink.
+        let ancientName = "public-poems-ffffffffffff-20250101-000000-000-001.json"
+        let ancientData = Data("ancient-referenced".utf8)
+        try writeData(ancientData, to: pruneDir.appendingPathComponent(ancientName))
+        let unknownURL = pruneDir.appendingPathComponent("public-poems-notes.json")
+        try writeText("keep-unknown", to: unknownURL)
+        let noticesURL = pruneDir.appendingPathComponent("THIRD-PARTY-NOTICES-20261215-140000-000-001.txt")
+        try writeText("keep-notices", to: noticesURL)
+        let dirAsBackup = pruneDir.appendingPathComponent("public-poems-20261215-160000-000-001-aaaaaaaaaaaa.json", isDirectory: true)
+        try fm.createDirectory(at: dirAsBackup, withIntermediateDirectories: true)
+        let symlinkAsBackup = pruneDir.appendingPathComponent("public-poems-20261215-160000-000-002-aaaaaaaaaaaa.json")
+        try fm.createSymbolicLink(at: symlinkAsBackup, withDestinationURL: collisionTarget)
+
+        // 13 recognized public backups: ancient + 12 rapid + 1 collision.
+        let before = PublicLibraryManager.orderedBackups(in: pruneDir, kind: .publicLibrary)
+        guard libAssert(before.count == 14, "backup-ops: expected 14 recognized backups, got \(before.count)") else { return false }
+        let removed = try PublicLibraryManager.pruneBackups(
+            in: pruneDir,
+            kind: .publicLibrary,
+            keep: 10,
+            protecting: [ancientName]
+        )
+        // Newest 10 = rapid 004...012 plus collision(150000-002)? Wait: rapid are 140000-001..012; collision is 150000-002 => newest is collision, so newest 10 = rapid 004..012 (9) + collision (1) = 10; surplus = ancient(protected), rapid 001,002,003 -> remove 3.
+        let remaining = PublicLibraryManager.orderedBackups(in: pruneDir, kind: .publicLibrary)
+        let removedRapid = removed.filter { $0.hasPrefix("public-poems-\(fixed)-") }
+        guard libAssert(removedRapid.count == 3, "backup-ops: expected 3 surplus rapid backups removed, got \(removed)") else { return false }
+        guard libAssert(remaining.count == 11, "backup-ops: expected 10 newest + protected ancient, got \(remaining.count)") else { return false }
+        guard libAssert(remaining.first?.fileName == ancientName, "backup-ops: protected ancient backup was not kept oldest") else { return false }
+        guard libAssert(fileData(pruneDir.appendingPathComponent(ancientName)) == ancientData, "backup-ops: protected ancient backup bytes changed") else { return false }
+        for name in rapidData.keys {
+            let exists = fm.fileExists(atPath: pruneDir.appendingPathComponent(name).path)
+            let isKept = remaining.contains { $0.fileName == name }
+            if let idx = Int(name.split(separator: "-")[5]), idx <= 3 {
+                guard libAssert(!exists && !isKept, "backup-ops: surplus \(name) not removed") else { return false }
+            } else {
+                guard libAssert(exists && isKept && fileData(pruneDir.appendingPathComponent(name)) == rapidData[name], "backup-ops: kept backup \(name) bytes missing") else { return false }
+            }
+        }
+        guard libAssert(remaining.last?.fileName == collisionBackup.lastPathComponent, "backup-ops: latest backup after prune is not collision backup") else { return false }
+        guard libAssert(fileData(collisionTarget) == Data("collision-target".utf8), "backup-ops: symlink target changed by prune") else { return false }
+        let orderSymlink = orderDir.appendingPathComponent("public-poems-20261215-130000-000-002-aaaaaaaaaaaa.json")
+        guard libAssert(isSymlink(collisionURL) && isSymlink(symlinkAsBackup) && isSymlink(orderSymlink), "backup-ops: symlink was removed by prune") else { return false }
+        guard libAssert(fileData(symlinkTarget) == Data("do-not-touch".utf8), "backup-ops: order symlink target changed") else { return false }
+        guard libAssert(fileData(unknownURL) == Data("keep-unknown".utf8), "backup-ops: unknown file removed/changed") else { return false }
+        guard libAssert(fileData(noticesURL) == Data("keep-notices".utf8), "backup-ops: notices backup removed/changed") else { return false }
+        guard libAssert(fm.fileExists(atPath: dirAsBackup.path), "backup-ops: directory with backup-like name removed") else { return false }
+
+        // Repeated prune is a no-op; without protection the ancient backup is
+        // the next surplus entry and disappears while unrelated files stay.
+        let again = try PublicLibraryManager.pruneBackups(in: pruneDir, kind: .publicLibrary, keep: 10, protecting: [ancientName])
+        guard libAssert(again.isEmpty, "backup-ops: repeated prune was not a no-op: \(again)") else { return false }
+        let removedFinal = try PublicLibraryManager.pruneBackups(in: pruneDir, kind: .publicLibrary, keep: 10)
+        guard libAssert(removedFinal == [ancientName], "backup-ops: unprotected ancient backup was not the only removal: \(removedFinal)") else { return false }
+        guard libAssert(!fm.fileExists(atPath: pruneDir.appendingPathComponent(ancientName).path), "backup-ops: ancient backup still present") else { return false }
+        guard libAssert(fileData(unknownURL) != nil && fileData(noticesURL) != nil && fm.fileExists(atPath: dirAsBackup.path), "backup-ops: unrelated entries changed in final prune") else { return false }
+    } catch {
+        return libAssert(false, "backup-ops: prune fixture failed: \(error.localizedDescription)")
+    }
+
+    // 3. Same timestamp + sequence in different layouts: legacy is older and
+    // time-first is newer, deterministically, regardless of hash text.
+    let tieDir = unit.appendingPathComponent("tie", isDirectory: true)
+    do {
+        try fm.createDirectory(at: tieDir, withIntermediateDirectories: true)
+        try writeText("legacy", to: tieDir.appendingPathComponent("public-poems-ffffffffffff-20261215-170000-000-001.json"))
+        try writeText("current", to: tieDir.appendingPathComponent("public-poems-20261215-170000-000-001-000000000000.json"))
+        let ordered = PublicLibraryManager.orderedBackups(in: tieDir, kind: .publicLibrary)
+        guard libAssert(ordered.map(\.fileName) == [
+            "public-poems-ffffffffffff-20261215-170000-000-001.json",
+            "public-poems-20261215-170000-000-001-000000000000.json"
+        ], "backup-ops: timestamp+sequence tie order wrong: \(ordered.map(\.fileName))") else { return false }
+    } catch {
+        return libAssert(false, "backup-ops: tie fixture failed: \(error.localizedDescription)")
+    }
+
+    // 4. Notices backups use their own time-first sequence and are untouched
+    // by public-library retention.
+    let noticeDir = unit.appendingPathComponent("notices", isDirectory: true)
+    do {
+        try fm.createDirectory(at: noticeDir, withIntermediateDirectories: true)
+        PublicLibraryManager.testHooks.fixedTimestamp = "20261215-180000-000"
+        defer { PublicLibraryManager.testHooks.fixedTimestamp = nil }
+        for i in 1...12 {
+            let url = try PublicLibraryManager.createBackup(of: Data("notices-\(i)".utf8), kind: .notices, in: noticeDir)
+            guard libAssert(url.lastPathComponent == "THIRD-PARTY-NOTICES-20261215-180000-000-\(String(format: "%03d", i)).txt", "backup-ops: notices name wrong: \(url.lastPathComponent)") else { return false }
+        }
+        let removed = try PublicLibraryManager.pruneBackups(in: noticeDir, kind: .notices, keep: 10)
+        guard libAssert(removed.count == 2, "backup-ops: notices prune removed \(removed.count)") else { return false }
+        let kept = PublicLibraryManager.orderedBackups(in: noticeDir, kind: .notices)
+        guard libAssert(kept.count == 10 && kept.first?.sequence == 3 && kept.last?.sequence == 12, "backup-ops: notices retention wrong") else { return false }
+        guard libAssert(PublicLibraryManager.orderedBackups(in: noticeDir, kind: .publicLibrary).isEmpty, "backup-ops: notices parsed as public-library backups") else { return false }
+    } catch {
+        return libAssert(false, "backup-ops: notices fixture failed: \(error.localizedDescription)")
+    }
+
+    return true
 }
 
 // MARK: - Default startup path
@@ -271,7 +479,7 @@ func runLibraryUpgradeTest(
     let scenarioRoot = root.appendingPathComponent(scenario, isDirectory: true)
     let stateDir: URL
     switch scenario {
-    case "resume":
+    case "resume", "resume-again":
         stateDir = root.appendingPathComponent("interrupt", isDirectory: true).appendingPathComponent("state", isDirectory: true)
     case "resume-after-rollback":
         stateDir = root.appendingPathComponent("fail-rollback", isDirectory: true).appendingPathComponent("state", isDirectory: true)
@@ -346,6 +554,39 @@ func runLibraryUpgradeTest(
     var synthetic: SyntheticFiles?
     var expectedOldHash: String?
     var expectedExternalData: Data?
+    var oldBackupNames: [String] = []
+    var precommitBackupName: String?
+    let backupsURL = stateDir.appendingPathComponent("public-library-backups", isDirectory: true)
+    func seedOldFormatBackups(count: Int, data: Data? = nil) throws -> [String] {
+        try fm.createDirectory(at: backupsURL, withIntermediateDirectories: true)
+        var names: [String] = []
+        for i in 1...count {
+            let name = String(format: "public-poems-ffffffffffff-20260101-000000-000-%03d.json", i)
+            try writeData(data ?? Data("old-backup-\(i)".utf8), to: backupsURL.appendingPathComponent(name))
+            names.append(name)
+        }
+        return names
+    }
+    func seedRecognizedBackup(_ name: String, _ data: Data) throws {
+        try fm.createDirectory(at: backupsURL, withIntermediateDirectories: true)
+        try writeData(data, to: backupsURL.appendingPathComponent(name))
+    }
+    func writeJournalFile(from: String, to: String, toVersion: String, backupName: String, tempName: String = ".public-poems.upgrade.test.tmp") throws {
+        let journal = """
+        {
+          "fromSHA256": "\(from)",
+          "toSHA256": "\(to)",
+          "toVersion": "\(toVersion)",
+          "fromVersion": "v1.6.0",
+          "backupFileName": "\(backupName)",
+          "tempFileName": "\(tempName)",
+          "stage": "staged",
+          "startedAt": "20261214-000000-000"
+        }
+        """
+        try writeText(journal, to: stateDir.appendingPathComponent("public-library-upgrade.json"))
+    }
+    let oldOfficialHash = "1a4b88c34dded01c3097af99f30c3992a7533299262ac4b17804b99e402d8915"
     do {
         switch scenario {
         case "fresh":
@@ -446,6 +687,90 @@ func runLibraryUpgradeTest(
             let link = stateDir.appendingPathComponent("public-poems.json")
             try? fm.removeItem(at: link)
             try fm.createSymbolicLink(at: link, withDestinationURL: target)
+        case "backup-ops":
+            break
+        case "prune-old-new", "prune-old-new-fail-verify", "prune-cleanup-fail":
+            guard let old = seedOfficialOld() else { return 1 }
+            expectedOldHash = PublicLibraryManager.sha256Hex(old)
+            synthetic = try makeSyntheticFiles(in: stateDir)
+            oldBackupNames = try seedOldFormatBackups(count: 10)
+            if scenario == "prune-old-new-fail-verify" {
+                PublicLibraryManager.testHooks.failPostWriteVerification = true
+            } else if scenario == "prune-cleanup-fail" {
+                PublicLibraryManager.testHooks.failPrune = true
+            }
+        case "force-recover-commit":
+            guard let old = oldData() else { return libTestFail("--old-public is required for force-recover-commit") }
+            let backupName = "public-poems-20260101-000000-000-001-\(oldOfficialHash.prefix(12)).json"
+            try writeData(bundledData, to: stateDir.appendingPathComponent("public-poems.json"))
+            try seedRecognizedBackup(backupName, old)
+            precommitBackupName = backupName
+            try writeData(bundledData, to: stateDir.appendingPathComponent(".public-poems.upgrade.test.tmp"))
+            try writeJournalFile(from: oldOfficialHash, to: manifest.publicPoems.sha256, toVersion: manifest.libraryVersion, backupName: backupName)
+            synthetic = try makeSyntheticFiles(in: stateDir)
+            expectedOldHash = oldOfficialHash
+        case "force-recover-precommit":
+            guard let old = seedOfficialOld() else { return 1 }
+            let backupName = "public-poems-20260101-000000-000-001-\(oldOfficialHash.prefix(12)).json"
+            try seedRecognizedBackup(backupName, old)
+            precommitBackupName = backupName
+            try writeData(bundledData, to: stateDir.appendingPathComponent(".public-poems.upgrade.test.tmp"))
+            try writeJournalFile(from: oldOfficialHash, to: manifest.publicPoems.sha256, toVersion: manifest.libraryVersion, backupName: backupName)
+            synthetic = try makeSyntheticFiles(in: stateDir)
+            expectedOldHash = oldOfficialHash
+        case "force-recover-unknown":
+            guard let old = seedOfficialOld() else { return 1 }
+            let edited = old + Data("\n".utf8)
+            try writeData(edited, to: stateDir.appendingPathComponent("public-poems.json"))
+            expectedExternalData = edited
+            let backupName = "public-poems-20260101-000000-000-001-\(oldOfficialHash.prefix(12)).json"
+            try seedRecognizedBackup(backupName, old)
+            precommitBackupName = backupName
+            try writeJournalFile(from: oldOfficialHash, to: manifest.publicPoems.sha256, toVersion: manifest.libraryVersion, backupName: backupName)
+            synthetic = try makeSyntheticFiles(in: stateDir)
+        case "force-recover-corrupt":
+            guard let old = seedOfficialOld() else { return 1 }
+            expectedOldHash = PublicLibraryManager.sha256Hex(old)
+            try writeText("{not a valid journal", to: stateDir.appendingPathComponent("public-library-upgrade.json"))
+            synthetic = try makeSyntheticFiles(in: stateDir)
+        case "force-recover-mismatch":
+            guard let old = seedOfficialOld() else { return 1 }
+            let edited = old + Data("\n".utf8)
+            try writeData(edited, to: stateDir.appendingPathComponent("public-poems.json"))
+            expectedExternalData = edited
+            let backupName = "public-poems-20260101-000000-000-001-\(oldOfficialHash.prefix(12)).json"
+            try seedRecognizedBackup(backupName, old)
+            precommitBackupName = backupName
+            try writeJournalFile(
+                from: oldOfficialHash,
+                to: PublicLibraryManager.sha256Hex(edited),
+                toVersion: "9.9.9",
+                backupName: backupName
+            )
+            synthetic = try makeSyntheticFiles(in: stateDir)
+        case "force-concurrent-before":
+            guard let old = seedOfficialOld() else { return 1 }
+            expectedOldHash = PublicLibraryManager.sha256Hex(old)
+            synthetic = try makeSyntheticFiles(in: stateDir)
+            let edited = externalEdit(of: old, marker: "竹里馆·强制替换前并发编辑")
+            PublicLibraryManager.testHooks.externalEditBeforeReplace = edited
+            expectedExternalData = edited
+        case "protected-old-backup":
+            guard let old = oldData() else { return libTestFail("--old-public is required for protected-old-backup") }
+            try writeData(bundledData, to: stateDir.appendingPathComponent("public-poems.json"))
+            let oldBackupName = "public-poems-\(oldOfficialHash.prefix(12))-20260101-000000-000-001.json"
+            try seedRecognizedBackup(oldBackupName, old)
+            for day in 1...11 {
+                let name = String(format: "public-poems-202612%02d-120000-000-001-aaaaaaaaaaaa.json", day)
+                try seedRecognizedBackup(name, Data("newer-backup-\(day)".utf8))
+            }
+            precommitBackupName = oldBackupName
+            oldBackupNames = [oldBackupName]
+            try writeData(bundledData, to: stateDir.appendingPathComponent(".public-poems.upgrade.test.tmp"))
+            try writeJournalFile(from: oldOfficialHash, to: manifest.publicPoems.sha256, toVersion: manifest.libraryVersion, backupName: oldBackupName)
+            expectedOldHash = oldOfficialHash
+        case "resume-again":
+            break
         default:
             return libTestFail("unknown scenario \(scenario)")
         }
@@ -453,7 +778,12 @@ func runLibraryUpgradeTest(
         return libTestFail("prepare \(scenario) failed: \(error.localizedDescription)")
     }
 
-    if scenario == "force-replace" {
+    let forceScenarios: Set<String> = [
+        "force-replace", "force-recover-commit", "force-recover-precommit",
+        "force-recover-unknown", "force-recover-corrupt", "force-recover-mismatch",
+        "force-concurrent-before"
+    ]
+    if forceScenarios.contains(scenario) {
         let forced = PublicLibraryManager.installBundledLibrary(force: true)
         LibraryStore.publicLibraryBootstrapResult = forced
     } else {
@@ -701,6 +1031,197 @@ func runLibraryUpgradeTest(
         }
         guard libAssert(fileData(publicURL) == external, "concurrent-restart: unknown content was overwritten") else { return 1 }
         if case .failed = result.status {} else { return libTestFail("concurrent-restart: unexpected status") }
+
+    case "backup-ops":
+        guard runBackupOpsChecks(root: scenarioRoot) else { return 1 }
+
+    case "prune-old-new":
+        guard let expected = expectedOldHash,
+              let backup = newestPublicBackup(in: stateDir),
+              let backupHash = fileSHA(backup),
+              let entry = PublicLibraryManager.parseBackupEntry(backup, kind: .publicLibrary) else {
+            return libTestFail("prune-old-new: missing new backup")
+        }
+        let backups = allPublicBackups(in: stateDir)
+        let expectedHashPrefix = String(expected.prefix(12))
+        let expectedNames = Array(oldBackupNames.dropFirst()) + [backup.lastPathComponent]
+        guard libAssert(currentHash == targetHash, "prune-old-new: current not target"),
+              libAssert(backupHash == expected, "prune-old-new: new backup bytes are not the old library"),
+              libAssert(entry.layoutRank == 1 && entry.hashPrefix == expectedHashPrefix && entry.sequence == 1, "prune-old-new: new backup name not time-first/expected hash: \(backup.lastPathComponent)"),
+              libAssert(backups.map(\.fileName) == expectedNames, "prune-old-new: retention wrong: \(backups.map(\.fileName)) expected \(expectedNames)"),
+              libAssert(!fm.fileExists(atPath: backupsURL.appendingPathComponent(oldBackupNames[0]).path), "prune-old-new: oldest old backup should be pruned"),
+              libAssert(verifySyntheticUnchanged(synthetic!, "prune-old-new"), "prune-old-new: synthetic changed") else { return 1 }
+        for (idx, name) in oldBackupNames.dropFirst().enumerated() {
+            guard libAssert(fileData(backupsURL.appendingPathComponent(name)) == Data("old-backup-\(idx + 2)".utf8), "prune-old-new: old backup bytes changed: \(name)") else { return 1 }
+        }
+        do {
+            let restored = try LibraryStore.loadLibrary(from: backup, origin: .publicLib)
+            guard libAssert(restored.count == 2448, "prune-old-new: new backup is not restorable (count=\(restored.count))") else { return 1 }
+        } catch {
+            return libTestFail("prune-old-new: new backup restore decode failed: \(error.localizedDescription)")
+        }
+        if case .upgraded(_, _, let reportedBackup) = result.status {
+            guard libAssert(reportedBackup.lastPathComponent == backup.lastPathComponent, "prune-old-new: reported backup mismatch") else { return 1 }
+        } else {
+            return libTestFail("prune-old-new: unexpected status")
+        }
+
+    case "prune-old-new-fail-verify":
+        guard let expected = expectedOldHash,
+              let backup = newestPublicBackup(in: stateDir),
+              let entry = PublicLibraryManager.parseBackupEntry(backup, kind: .publicLibrary) else {
+            return libTestFail("prune-old-new-fail-verify: missing new backup")
+        }
+        let backups = allPublicBackups(in: stateDir)
+        let expectedNames = Array(oldBackupNames.dropFirst()) + [backup.lastPathComponent]
+        guard libAssert(currentHash == expected, "prune-old-new-fail-verify: not rolled back to old bytes"),
+              libAssert(!fm.fileExists(atPath: journalURL.path), "prune-old-new-fail-verify: journal should be removed after rollback"),
+              libAssert(fileSHA(backup) == expected, "prune-old-new-fail-verify: rollback backup bytes missing"),
+              libAssert(entry.layoutRank == 1 && entry.hashPrefix == String(expected.prefix(12)), "prune-old-new-fail-verify: new backup name unexpected"),
+              libAssert(backups.map(\.fileName) == expectedNames, "prune-old-new-fail-verify: retention wrong: \(backups.map(\.fileName))"),
+              libAssert(verifySyntheticUnchanged(synthetic!, "prune-old-new-fail-verify"), "prune-old-new-fail-verify: synthetic changed") else { return 1 }
+        if case .failed(let message) = result.status {
+            let rollbackMarker = localized("%@（已回滚到原版本）", "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard libAssert(message.contains(rollbackMarker), "prune-old-new-fail-verify: unexpected failure message: \(message)") else { return 1 }
+        } else {
+            return libTestFail("prune-old-new-fail-verify: unexpected status")
+        }
+
+    case "prune-cleanup-fail":
+        guard let expected = expectedOldHash,
+              let backup = newestPublicBackup(in: stateDir) else {
+            return libTestFail("prune-cleanup-fail: missing new backup")
+        }
+        let backups = allPublicBackups(in: stateDir)
+        guard libAssert(currentHash == targetHash, "prune-cleanup-fail: committed target was rolled back"),
+              libAssert(!fm.fileExists(atPath: journalURL.path), "prune-cleanup-fail: journal should be removed after commit"),
+              libAssert(fileSHA(backup) == expected, "prune-cleanup-fail: backup bytes missing"),
+              libAssert(backups.count == 11, "prune-cleanup-fail: prune should have failed before deleting; got \(backups.count) backups"),
+              libAssert(backups.first?.fileName == oldBackupNames[0], "prune-cleanup-fail: oldest backup unexpectedly removed"),
+              libAssert(verifySyntheticUnchanged(synthetic!, "prune-cleanup-fail"), "prune-cleanup-fail: synthetic changed") else { return 1 }
+        do {
+            let stateData = try Data(contentsOf: stateURL)
+            let state = try JSONDecoder().decode(PublicLibraryState.self, from: stateData)
+            guard libAssert(state.sha256 == targetHash && state.backupFileName == backup.lastPathComponent, "prune-cleanup-fail: committed state not saved: \(state)") else { return 1 }
+        } catch {
+            return libTestFail("prune-cleanup-fail: state read failed: \(error.localizedDescription)")
+        }
+        if case .upgraded(_, _, let reportedBackup) = result.status {
+            guard libAssert(reportedBackup.lastPathComponent == backup.lastPathComponent, "prune-cleanup-fail: reported backup mismatch") else { return 1 }
+        } else {
+            return libTestFail("prune-cleanup-fail: unexpected status \(result.status.shortDescription)")
+        }
+        // A later launch must keep the committed target.
+        LibraryStore.bootstrapLibraryIfNeeded()
+        guard let second = LibraryStore.publicLibraryBootstrapResult else { return libTestFail("prune-cleanup-fail: second bootstrap missing") }
+        if case .upToDate = second.status {} else { return libTestFail("prune-cleanup-fail: second launch not up to date") }
+        guard libAssert(fileSHA(publicURL) == targetHash, "prune-cleanup-fail: target changed after second launch") else { return 1 }
+
+    case "force-recover-commit":
+        guard let expected = expectedOldHash,
+              let precommit = precommitBackupName,
+              let backupURL = newestPublicBackup(in: stateDir) else { return libTestFail("force-recover-commit: missing backup") }
+        guard libAssert(backupURL.lastPathComponent == precommit && fileSHA(backupURL) == expected, "force-recover-commit: backup bytes changed"),
+              libAssert(currentHash == targetHash, "force-recover-commit: target not installed"),
+              libAssert(!fm.fileExists(atPath: journalURL.path), "force-recover-commit: journal not removed"),
+              libAssert(!fm.fileExists(atPath: stateDir.appendingPathComponent(".public-poems.upgrade.test.tmp").path), "force-recover-commit: temp not removed") else { return 1 }
+        do {
+            let state = try JSONDecoder().decode(PublicLibraryState.self, from: Data(contentsOf: stateURL))
+            guard libAssert(state.source == "recovered-after-interrupt" && state.sha256 == targetHash && state.backupFileName == precommit, "force-recover-commit: state mismatch \(state)") else { return 1 }
+        } catch {
+            return libTestFail("force-recover-commit: state missing/corrupt: \(error.localizedDescription)")
+        }
+        if case .recovered = result.status {} else { return libTestFail("force-recover-commit: expected recovered, got \(result.status.shortDescription)") }
+        // Repeated recovery is an idempotent up-to-date read.
+        let again = PublicLibraryManager.installBundledLibrary(force: true)
+        guard libAssert(fileSHA(publicURL) == targetHash, "force-recover-commit: repeat changed target"),
+              libAssert(!fm.fileExists(atPath: journalURL.path), "force-recover-commit: repeat recreated journal") else { return 1 }
+        if case .upToDate = again.status {} else { return libTestFail("force-recover-commit: repeat expected upToDate, got \(again.status.shortDescription)") }
+
+    case "force-recover-precommit":
+        guard let expected = expectedOldHash,
+              let precommit = precommitBackupName,
+              let newBackup = newestPublicBackup(in: stateDir) else { return libTestFail("force-recover-precommit: missing backup") }
+        guard libAssert(currentHash == targetHash, "force-recover-precommit: target not installed"),
+              libAssert(newBackup.lastPathComponent != precommit, "force-recover-precommit: no fresh backup created"),
+              libAssert(fileSHA(newBackup) == expected, "force-recover-precommit: fresh backup bytes wrong"),
+              libAssert(fileSHA(backupsURL.appendingPathComponent(precommit)) == expected, "force-recover-precommit: pre-commit backup missing"),
+              libAssert(!fm.fileExists(atPath: journalURL.path), "force-recover-precommit: journal not removed"),
+              libAssert(!fm.fileExists(atPath: stateDir.appendingPathComponent(".public-poems.upgrade.test.tmp").path), "force-recover-precommit: temp not removed"),
+              libAssert(verifySyntheticUnchanged(synthetic!, "force-recover-precommit"), "force-recover-precommit: synthetic changed") else { return 1 }
+        if case .upgraded(let from, _, let reported) = result.status {
+            guard libAssert(from == "v1.6.0" && reported.lastPathComponent == newBackup.lastPathComponent, "force-recover-precommit: upgrade metadata wrong from=\(from)") else { return 1 }
+        } else {
+            return libTestFail("force-recover-precommit: unexpected status \(result.status.shortDescription)")
+        }
+
+    case "force-recover-unknown":
+        guard let external = expectedExternalData, let precommit = precommitBackupName else { return 1 }
+        guard libAssert(fileData(publicURL) == external, "force-recover-unknown: force bypassed unknown recovery state"),
+              libAssert(fm.fileExists(atPath: journalURL.path), "force-recover-unknown: journal removed"),
+              libAssert(!fm.fileExists(atPath: stateURL.path), "force-recover-unknown: state written"),
+              libAssert(allPublicBackups(in: stateDir).map(\.fileName) == [precommit], "force-recover-unknown: backup set changed"),
+              libAssert(verifySyntheticUnchanged(synthetic!, "force-recover-unknown"), "force-recover-unknown: synthetic changed") else { return 1 }
+        if case .failed = result.status {} else { return libTestFail("force-recover-unknown: expected failed, got \(result.status.shortDescription)") }
+
+    case "force-recover-corrupt":
+        guard let expected = expectedOldHash else { return 1 }
+        guard libAssert(fileSHA(publicURL) == expected, "force-recover-corrupt: public changed"),
+              libAssert(fileData(journalURL) == Data("{not a valid journal".utf8), "force-recover-corrupt: journal changed"),
+              libAssert(!fm.fileExists(atPath: stateURL.path), "force-recover-corrupt: state written"),
+              libAssert(allPublicBackups(in: stateDir).isEmpty, "force-recover-corrupt: unexpected backup"),
+              libAssert(verifySyntheticUnchanged(synthetic!, "force-recover-corrupt"), "force-recover-corrupt: synthetic changed") else { return 1 }
+        if case .failed = result.status {} else { return libTestFail("force-recover-corrupt: expected failed") }
+
+    case "force-recover-mismatch":
+        guard let external = expectedExternalData, let precommit = precommitBackupName else { return 1 }
+        guard libAssert(fileData(publicURL) == external, "force-recover-mismatch: public changed"),
+              libAssert(fm.fileExists(atPath: journalURL.path), "force-recover-mismatch: journal removed"),
+              libAssert(!fm.fileExists(atPath: stateURL.path), "force-recover-mismatch: state written"),
+              libAssert(allPublicBackups(in: stateDir).map(\.fileName) == [precommit], "force-recover-mismatch: backup set changed"),
+              libAssert(verifySyntheticUnchanged(synthetic!, "force-recover-mismatch"), "force-recover-mismatch: synthetic changed") else { return 1 }
+        if case .failed = result.status {} else { return libTestFail("force-recover-mismatch: expected failed") }
+
+    case "force-concurrent-before":
+        guard let expected = expectedOldHash, let external = expectedExternalData else { return 1 }
+        guard libAssert(fileData(publicURL) == external, "force-concurrent-before: external edit overwritten"),
+              libAssert(!fm.fileExists(atPath: journalURL.path), "force-concurrent-before: journal should be removed"),
+              libAssert(newestPublicBackup(in: stateDir).flatMap(fileSHA) == expected, "force-concurrent-before: original backup missing"),
+              libAssert(verifySyntheticUnchanged(synthetic!, "force-concurrent-before"), "force-concurrent-before: synthetic changed") else { return 1 }
+        if case .failed = result.status {} else { return libTestFail("force-concurrent-before: expected failed") }
+
+    case "protected-old-backup":
+        guard let expected = expectedOldHash, let oldBackupName = precommitBackupName else { return 1 }
+        let backups = allPublicBackups(in: stateDir)
+        let newerKept = (2...11).map { String(format: "public-poems-202612%02d-120000-000-001-aaaaaaaaaaaa.json", $0) }
+        guard libAssert(currentHash == targetHash, "protected-old-backup: target not installed"),
+              libAssert(!fm.fileExists(atPath: journalURL.path), "protected-old-backup: journal not removed"),
+              libAssert(backups.map(\.fileName) == [oldBackupName] + newerKept, "protected-old-backup: retention/protection wrong: \(backups.map(\.fileName))"),
+              libAssert(fileSHA(backupsURL.appendingPathComponent(oldBackupName)) == expected, "protected-old-backup: referenced old backup bytes changed"),
+              libAssert(!fm.fileExists(atPath: backupsURL.appendingPathComponent("public-poems-20261201-120000-000-001-aaaaaaaaaaaa.json").path), "protected-old-backup: unprotected oldest newer backup was not pruned") else { return 1 }
+        for day in 2...11 {
+            let name = String(format: "public-poems-202612%02d-120000-000-001-aaaaaaaaaaaa.json", day)
+            guard libAssert(fileData(backupsURL.appendingPathComponent(name)) == Data("newer-backup-\(day)".utf8), "protected-old-backup: kept newer backup bytes changed: \(name)") else { return 1 }
+        }
+        do {
+            let state = try JSONDecoder().decode(PublicLibraryState.self, from: Data(contentsOf: stateURL))
+            guard libAssert(state.backupFileName == oldBackupName && state.sha256 == targetHash, "protected-old-backup: state does not reference protected backup") else { return 1 }
+        } catch {
+            return libTestFail("protected-old-backup: state missing: \(error.localizedDescription)")
+        }
+        if case .recovered = result.status {} else { return libTestFail("protected-old-backup: expected recovered") }
+        LibraryStore.bootstrapLibraryIfNeeded()
+        guard let second = LibraryStore.publicLibraryBootstrapResult else { return libTestFail("protected-old-backup: second bootstrap missing") }
+        if case .upToDate = second.status {} else { return libTestFail("protected-old-backup: second launch not upToDate") }
+        guard libAssert(allPublicBackups(in: stateDir).map(\.fileName) == [oldBackupName] + newerKept, "protected-old-backup: second launch changed backups") else { return 1 }
+
+    case "resume-again":
+        guard let backup = newestPublicBackup(in: stateDir) else { return libTestFail("resume-again: missing backup") }
+        guard libAssert(currentHash == targetHash, "resume-again: target changed"),
+              libAssert(!fm.fileExists(atPath: journalURL.path), "resume-again: journal exists"),
+              libAssert(fm.fileExists(atPath: stateURL.path), "resume-again: state missing"),
+              libAssert(fileSHA(backup) == oldOfficialHash, "resume-again: backup bytes wrong") else { return 1 }
+        if case .upToDate = result.status {} else { return libTestFail("resume-again: expected upToDate, got \(result.status.shortDescription)") }
 
     default:
         return libTestFail("no verification for scenario \(scenario)")

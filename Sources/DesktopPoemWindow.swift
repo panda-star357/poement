@@ -46,6 +46,10 @@ final class ScrollViewportContainer: NSView {
     }
 }
 
+private final class PassthroughToastLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     private let rootContainer = PoemCardRootView()
     private let glassBackground = NSVisualEffectView()
@@ -64,6 +68,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     private let bodyView = OutlinedTextView()
     private let expandButton = NSButton()
     private let minimalFooterView = OutlinedTextView()
+    private let excerptSourceView = OutlinedTextView()
     private let verticalView = VerticalPoemView()
 
     private let hoverCapsule = NSVisualEffectView()
@@ -71,6 +76,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     private let nextButton = NSButton()
     private let favButton = NSButton()
     private let copyButton = NSButton()
+    private let toastLabel = PassthroughToastLabel(labelWithString: "")
+    private var toastWork: DispatchWorkItem?
     private var hoverTrackingArea: NSTrackingArea?
 
     var onPrevious: (() -> Void)?
@@ -78,6 +85,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     var onToggleFavorite: (() -> Void)?
     var onCopy: (() -> Void)?
     var onOpenFullReader: (() -> Void)?
+    var onExtractExcerpt: ((NormalizedPoem, String, ExcerptTextType) -> Result<PoemExcerpt, Error>)?
+    var onSelectionInteractionChanged: ((Bool) -> Void)?
     var onOffsetsSettled: ((Double, Double) -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
     var onUserScrolled: (() -> Void)?
@@ -113,6 +122,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     deinit {
         NotificationCenter.default.removeObserver(self)
         dragSaveWork?.cancel()
+        toastWork?.cancel()
     }
 
     private func setupWindow() {
@@ -130,6 +140,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         rootContainer.wantsLayer = true
         rootContainer.onMenuForEvent = { [weak self] _ in
             guard let self else { return nil }
+            self.clearTextSelection()
             return self.contextMenuProvider?(self.currentPoem)
         }
         contentView = rootContainer
@@ -139,6 +150,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         glassBackground.state = .active
         glassBackground.wantsLayer = true
         glassBackground.layer?.cornerRadius = 18
+        glassBackground.layer?.cornerCurve = .continuous
         glassBackground.layer?.masksToBounds = true
         glassBackground.layer?.borderWidth = 0.5
         glassBackground.layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
@@ -150,6 +162,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         paperBackground.wantsLayer = true
         paperBackground.layer?.backgroundColor = NSColor(srgbRed: 247/255.0, green: 243/255.0, blue: 233/255.0, alpha: 0.92).cgColor
         paperBackground.layer?.cornerRadius = 16
+        paperBackground.layer?.cornerCurve = .continuous
         paperBackground.layer?.borderWidth = 0.5
         paperBackground.layer?.borderColor = NSColor(srgbRed: 216/255.0, green: 207/255.0, blue: 190/255.0, alpha: 0.78).cgColor
         paperBackground.isHidden = true
@@ -157,6 +170,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
         dragOverlay.wantsLayer = true
         dragOverlay.layer?.cornerRadius = 16
+        dragOverlay.layer?.cornerCurve = .continuous
         dragOverlay.layer?.borderWidth = 1.5
         dragOverlay.layer?.borderColor = NSColor.systemOrange.withAlphaComponent(0.85).cgColor
         dragOverlay.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.18).cgColor
@@ -184,7 +198,6 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.documentView = bodyView
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
@@ -206,39 +219,137 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         minimalFooterView.isHidden = true
         contentStack.addSubview(minimalFooterView)
 
+        excerptSourceView.isHidden = true
+        contentStack.addSubview(excerptSourceView)
+
         verticalView.isHidden = true
         contentStack.addSubview(verticalView)
 
         setupHoverCapsule()
+
+        // In-place text selection on the poem body only (title, seal,
+        // decoration, metadata and source attribution stay non-selectable).
+        bodyView.allowsTextSelection = true
+        bodyView.onSelectionInteractionChanged = { [weak self] active in
+            self?.onSelectionInteractionChanged?(active)
+        }
+        bodyView.onFallbackMenu = { [weak self] _ in
+            guard let self else { return nil }
+            return self.contextMenuProvider?(self.currentPoem)
+        }
+        bodyView.onExtractSelection = { [weak self] text in
+            self?.extractExcerptFromSelection(text)
+        }
+        verticalView.allowsTextSelection = true
+        verticalView.onSelectionInteractionChanged = { [weak self] active in
+            self?.onSelectionInteractionChanged?(active)
+        }
+        verticalView.onFallbackMenu = { [weak self] _ in
+            guard let self else { return nil }
+            return self.contextMenuProvider?(self.currentPoem)
+        }
+        verticalView.onExtractSelection = { [weak self] text in
+            self?.extractExcerptFromSelection(text)
+        }
+
+        toastLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        toastLabel.textColor = .white
+        toastLabel.alignment = .center
+        toastLabel.drawsBackground = true
+        toastLabel.backgroundColor = NSColor.black.withAlphaComponent(0.72)
+        toastLabel.isBezeled = false
+        toastLabel.isEditable = false
+        toastLabel.isSelectable = false
+        toastLabel.isHidden = true
+        toastLabel.wantsLayer = true
+        toastLabel.layer?.cornerRadius = 6
+        toastLabel.layer?.masksToBounds = true
+        rootContainer.addSubview(toastLabel)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppResignActive(_:)),
+            name: NSApplication.didResignActiveNotification,
+            object: nil
+        )
+    }
+
+    private func clearTextSelection() {
+        bodyView.clearSelection()
+        verticalView.clearSelection()
+    }
+
+    @objc private func handleAppResignActive(_ note: Notification) {
+        clearTextSelection()
+    }
+
+    private func showToast(_ text: String) {
+        toastWork?.cancel()
+        toastLabel.stringValue = text
+        toastLabel.isHidden = false
+        layoutToast()
+        let work = DispatchWorkItem { [weak self] in
+            self?.toastLabel.isHidden = true
+        }
+        toastWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    private func layoutToast() {
+        guard !toastLabel.isHidden else { return }
+        toastLabel.sizeToFit()
+        let width = min(max(80, toastLabel.bounds.width + 16), max(80, rootContainer.bounds.width - 24))
+        let height: CGFloat = 20
+        let x = (rootContainer.bounds.width - width) * 0.5
+        toastLabel.frame = NSRect(x: x, y: 8, width: width, height: height)
+    }
+
+    private func extractExcerptFromSelection(_ text: String) {
+        guard let poem = currentPoem, !poem.isExcerptDisplay, let onExtractExcerpt else { return }
+        let type = ExcerptTextClassifier.classify(selection: text, poem: poem)
+        switch onExtractExcerpt(poem, text, type) {
+        case .success:
+            showToast(localized("已摘录"))
+        case .failure(let error):
+            if let storeError = error as? ExcerptStoreError, case .duplicate = storeError {
+                showToast(localized("已在私人诗摘中"))
+            } else {
+                showToast(localized("摘录失败：%@", String(describing: error.localizedDescription)))
+            }
+        }
     }
 
     private func setupHoverCapsule() {
+        // Keep the HUD capsule dark in both system appearances so the light
+        // icon set always has strong contrast even on light desktop cards.
+        hoverCapsule.appearance = NSAppearance(named: .darkAqua)
         hoverCapsule.material = .hudWindow
         hoverCapsule.blendingMode = .withinWindow
         hoverCapsule.state = .active
         hoverCapsule.wantsLayer = true
         hoverCapsule.layer?.cornerRadius = 14
+        hoverCapsule.layer?.cornerCurve = .continuous
         hoverCapsule.layer?.masksToBounds = true
         hoverCapsule.layer?.borderWidth = 0.5
         hoverCapsule.layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
         hoverCapsule.alphaValue = 0
 
-        let buttons: [(NSButton, String, String, Selector)] = [
-            (prevButton, "chevron.left", localized("上一首"), #selector(handlePrev)),
-            (nextButton, "chevron.right", localized("下一首"), #selector(handleNext)),
-            (favButton, "heart", localized("收藏 / 取消收藏"), #selector(handleFav)),
-            (copyButton, "doc.on.doc", localized("复制全文"), #selector(handleCopy))
+        let buttons: [(NSButton, [String], String, Selector)] = [
+            (prevButton, ["chevron.left"], localized("上一首"), #selector(handlePrev)),
+            (nextButton, ["chevron.right"], localized("下一首"), #selector(handleNext)),
+            (favButton, ["heart"], localized("收藏 / 取消收藏"), #selector(handleFav)),
+            (copyButton, ["doc.on.doc", "doc.on.clipboard"], localized("复制全文"), #selector(handleCopy))
         ]
 
         var x: CGFloat = 6
-        for (btn, symbol, tip, action) in buttons {
+        for (btn, symbols, tip, action) in buttons {
             btn.frame = NSRect(x: x, y: 2, width: 24, height: 24)
             btn.bezelStyle = .regularSquare
             btn.isBordered = false
-            btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+            btn.image = PoementVisuals.symbol(symbols, accessibilityDescription: tip, pointSize: 12, weight: .medium)
             btn.contentTintColor = NSColor.white.withAlphaComponent(0.92)
             btn.toolTip = tip
+            btn.setAccessibilityLabel(tip)
             btn.target = self
             btn.action = action
             hoverCapsule.addSubview(btn)
@@ -258,17 +369,18 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
     @objc private func handleCopy() {
         onCopy?()
-        let okImage = NSImage(systemSymbolName: "checkmark", accessibilityDescription: localized("已复制"))?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
-        copyButton.image = okImage
+        let okDesc = localized("已复制")
+        copyButton.image = PoementVisuals.symbol(["checkmark"], accessibilityDescription: okDesc, pointSize: 12, weight: .semibold)
         copyButton.contentTintColor = NSColor.systemGreen
+        copyButton.toolTip = okDesc
+        copyButton.setAccessibilityLabel(okDesc)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self else { return }
             let isExcerpt = self.currentPoem?.isExcerptDisplay == true
             let desc = isExcerpt ? localized("复制摘录") : localized("复制全文")
-            self.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: desc)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+            self.copyButton.image = PoementVisuals.symbol(["doc.on.doc", "doc.on.clipboard"], accessibilityDescription: desc, pointSize: 12, weight: .medium)
             self.copyButton.toolTip = desc
+            self.copyButton.setAccessibilityLabel(desc)
             self.updateCapsuleTint(isFavorite: self.currentIsFavorite)
         }
     }
@@ -309,6 +421,30 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         )
     }
 
+    #if POEMENT_SELF_TESTS
+    var testingBodyOutlinedView: OutlinedTextView { bodyView }
+    var testingVerticalPoemView: VerticalPoemView { verticalView }
+    var testingToastText: String { toastLabel.isHidden ? "" : toastLabel.stringValue }
+    var testingBodyScrollView: NSScrollView { scrollView }
+    var testingHoverCapsule: NSVisualEffectView { hoverCapsule }
+    var testingFavButton: NSButton { favButton }
+    var testingCopyButton: NSButton { copyButton }
+    var testingExcerptSourceView: OutlinedTextView { excerptSourceView }
+    var testingHeaderView: OutlinedTextView { headerView }
+    var testingBodyView: OutlinedTextView { bodyView }
+    var testingDividerView: HairlineDividerView { dividerView }
+    var testingIsScrollableBody: Bool { scrollContainer.scrollFadeActive }
+    var testingGlassBackground: NSVisualEffectView { glassBackground }
+    var testingPaperBackground: NSView { paperBackground }
+    var testingDragOverlay: NSView { dragOverlay }
+    var testingSealBadgeFrame: NSRect { sealBadge.frame }
+    var testingRootContainerBounds: NSRect { rootContainer.bounds }
+    var testingScrollContainerFrame: NSRect { scrollContainer.frame }
+    var testingEyebrowView: OutlinedTextView { eyebrowView }
+    func testingShowHoverCapsule(_ visible: Bool) {
+        hoverCapsule.alphaValue = visible ? 1.0 : 0.0
+    }
+
     var isExpandButtonVisible: Bool {
         !expandButton.isHidden
     }
@@ -347,6 +483,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         scrollView.reflectScrolledClipView(scrollView.contentView)
         isProgrammaticScroll = false
     }
+    #endif
 
     func render(
         poem: NormalizedPoem?,
@@ -366,6 +503,11 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         let savedScrollOrigin = scrollView.contentView.bounds.origin
         let isSamePoem = (poem?.key == currentPoemKey)
         let isExcerptDisplay = poem?.isExcerptDisplay == true
+        if currentPoemKey != nil && currentPoemKey != poem?.key {
+            clearTextSelection()
+        }
+        bodyView.allowsExcerptExtraction = !isExcerptDisplay
+        verticalView.allowsExcerptExtraction = !isExcerptDisplay
 
         currentPoemKey = poem?.key
         currentPoem = poem
@@ -488,10 +630,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
                 )
                 prevButton.isEnabled = canGoPrevious
                 prevButton.alphaValue = canGoPrevious ? 1.0 : 0.35
-                favButton.image = NSImage(
-                    systemSymbolName: isFavorite ? "heart.fill" : "heart",
-                    accessibilityDescription: localized("收藏")
-                )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+                updateHoverFavoriteImage(isFavorite: isFavorite)
                 updateCapsuleTint(isFavorite: isFavorite)
                 refreshTrackingArea()
 
@@ -527,10 +666,10 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         let windowWidth = columnWidth + padding * 2
 
         let isClassicalCentered = poem?.shouldCenterBody(settings: settings) ?? false
-        let isMinimalHorizontal = (poem != nil) && settings.minimalMode
+        let isMinimalHorizontal = (poem != nil) && settings.minimalMode && !isExcerptDisplay
 
         eyebrowView.isHidden = isMinimalHorizontal
-        headerView.isHidden = isMinimalHorizontal || (poem == nil)
+        headerView.isHidden = isMinimalHorizontal || (poem == nil) || isExcerptDisplay
         dividerView.isHidden = isMinimalHorizontal || (poem == nil)
         minimalFooterView.isHidden = !isMinimalHorizontal
 
@@ -550,18 +689,35 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             let locTitle = poem.localizedTitle(readingMode: settings.readingMode, foreignMode: fMode)
             let locAuthor = poem.localizedAuthor(readingMode: settings.readingMode, foreignMode: fMode)
 
-            headerView.customAccessibilityLabel = localized("标题与作者")
-            let headerAttr = PoemAttributedBuilder.buildHeader(
-                poem: poem,
-                isFavorite: isFavorite,
-                settings: settings,
-                palette: palette,
-                centered: isClassicalCentered
-            )
-            headerView.update(attributedString: headerAttr, width: columnWidth, palette: palette)
+            if isExcerptDisplay {
+                headerView.customAccessibilityLabel = ""
+                headerView.update(attributedString: NSAttributedString(string: ""), width: columnWidth, palette: palette)
+            } else {
+                headerView.customAccessibilityLabel = localized("标题与作者")
+                let headerAttr = PoemAttributedBuilder.buildHeader(
+                    poem: poem,
+                    isFavorite: isFavorite,
+                    settings: settings,
+                    palette: palette,
+                    centered: isClassicalCentered
+                )
+                headerView.update(attributedString: headerAttr, width: columnWidth, palette: palette)
+            }
 
-            bodyView.customAccessibilityLabel = "\(locTitle)，\(locAuthor)"
-            if settings.longPoemMode == .excerpt && !isExcerptDisplay {
+            bodyView.customAccessibilityLabel = isExcerptDisplay ? localized("旧摘正文") : "\(locTitle)，\(locAuthor)"
+            if isExcerptDisplay {
+                // Revisit excerpt: the quote is the visual center; the poem's
+                // title and author move to a restrained source attribution.
+                let quoteAttr = PoemAttributedBuilder.buildRevisitExcerptQuote(
+                    text: poem.text,
+                    language: poem.language,
+                    settings: settings,
+                    palette: palette,
+                    centered: isClassicalCentered
+                )
+                scrollableBodyAttr = quoteAttr
+                bodyView.update(attributedString: quoteAttr, width: columnWidth, palette: palette)
+            } else if settings.longPoemMode == .excerpt {
                 let excerptLimit = min(340.0, floor(screenFrame.height * 0.40))
                 let res = PoemAttributedBuilder.buildExcerptBody(
                     poem: poem,
@@ -602,6 +758,23 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         dividerView.isCentered = isClassicalCentered
         dividerView.isHidden = isMinimalHorizontal || (poem == nil)
 
+        var excerptSourceHeight: CGFloat = 0
+        if isExcerptDisplay, let poem {
+            let sourceAttr = PoemAttributedBuilder.buildRevisitExcerptSource(
+                poem: poem,
+                settings: settings,
+                palette: palette,
+                centered: isClassicalCentered
+            )
+            excerptSourceView.customAccessibilityLabel = localized("旧摘出处")
+            excerptSourceView.update(attributedString: sourceAttr, width: columnWidth, palette: palette)
+            excerptSourceView.isHidden = false
+            excerptSourceHeight = max(1, excerptSourceView.contentHeight)
+        } else {
+            excerptSourceView.isHidden = true
+            excerptSourceView.update(attributedString: NSAttributedString(string: ""), width: columnWidth, palette: palette)
+        }
+
         if isMinimalHorizontal, let poem {
             minimalFooterView.customAccessibilityLabel = localized("标题与作者")
             minimalFooterView.update(
@@ -638,7 +811,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         }
 
         let eyebrowRowH = isMinimalHorizontal ? 0 : max(17, eyebrowView.contentHeight)
-        let headerH = (isMinimalHorizontal || poem == nil) ? 0 : headerView.contentHeight
+        let headerH = (isMinimalHorizontal || poem == nil || isExcerptDisplay) ? 0 : headerView.contentHeight
         let dividerH: CGFloat = (isMinimalHorizontal || poem == nil) ? 0 : 1
         let maxBodyHeight = max(140, floor(screenFrame.height * 0.60))
         var actualBodyHeight = bodyView.contentHeight
@@ -654,9 +827,12 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         let expandRowH: CGFloat = isTruncatedExcerpt ? 24 : 0
         let gapToExpand: CGFloat = isTruncatedExcerpt ? 8 : 0
 
-        let gapEyebrowToHeader: CGFloat = isMinimalHorizontal ? 0 : (poem == nil ? 12 : 16)
-        let gapHeaderToDivider: CGFloat = (isMinimalHorizontal || poem == nil) ? 0 : 10
-        let gapDividerToBody: CGFloat = (isMinimalHorizontal || poem == nil) ? 0 : 14
+        let gapEyebrowToHeader: CGFloat = isMinimalHorizontal ? 0 : (poem == nil ? 12 : (isExcerptDisplay ? 14 : 16))
+        let gapHeaderToDivider: CGFloat = (isMinimalHorizontal || poem == nil || isExcerptDisplay) ? 0 : 10
+        let gapDividerToBody: CGFloat = (isMinimalHorizontal || poem == nil || isExcerptDisplay) ? 0 : 14
+        let gapBodyToSourceDivider: CGFloat = isExcerptDisplay ? 16 : 0
+        let gapSourceDividerToSource: CGFloat = isExcerptDisplay ? 10 : 0
+        let excerptSourceRowH: CGFloat = isExcerptDisplay ? excerptSourceHeight : 0
         let footerRowH: CGFloat = isMinimalHorizontal ? max(17, minimalFooterView.contentHeight) : 0
         let gapToFooter: CGFloat = isMinimalHorizontal ? 14 : 0
 
@@ -665,9 +841,13 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
             + gapEyebrowToHeader
             + headerH
             + gapHeaderToDivider
-            + dividerH
+            + (isExcerptDisplay ? 0 : dividerH)
             + gapDividerToBody
             + viewportHeight
+            + gapBodyToSourceDivider
+            + (isExcerptDisplay ? dividerH : 0)
+            + gapSourceDividerToSource
+            + excerptSourceRowH
             + gapToExpand
             + expandRowH
             + gapToFooter
@@ -709,7 +889,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         }
 
         cursorY -= gapEyebrowToHeader
-        if poem != nil && !isMinimalHorizontal {
+        if poem != nil && !isMinimalHorizontal && !isExcerptDisplay {
             cursorY -= headerH
             headerView.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: headerH)
             cursorY -= gapHeaderToDivider
@@ -723,7 +903,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         cursorY -= viewportHeight
         scrollContainer.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: viewportHeight)
         scrollView.frame = scrollContainer.bounds
-        scrollView.hasVerticalScroller = scrollable
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
         bodyView.frame = NSRect(x: 0, y: 0, width: bodyRenderWidth, height: actualBodyHeight)
 
         isProgrammaticScroll = true
@@ -738,6 +919,17 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         isProgrammaticScroll = false
 
         scrollContainer.scrollFadeActive = scrollable
+
+        if isExcerptDisplay {
+            cursorY -= gapBodyToSourceDivider
+            cursorY -= dividerH
+            let divW: CGFloat = isClassicalCentered ? min(96, columnWidth * 0.45) : 44
+            let divX: CGFloat = isClassicalCentered ? padding + (columnWidth - divW) * 0.5 : padding
+            dividerView.frame = NSRect(x: divX, y: cursorY, width: divW, height: 1)
+            cursorY -= gapSourceDividerToSource
+            cursorY -= excerptSourceRowH
+            excerptSourceView.frame = NSRect(x: padding, y: cursorY, width: columnWidth, height: excerptSourceRowH)
+        }
 
         if isTruncatedExcerpt {
             cursorY -= gapToExpand
@@ -767,10 +959,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
         prevButton.isEnabled = canGoPrevious
         prevButton.alphaValue = canGoPrevious ? 1.0 : 0.35
-        favButton.image = NSImage(
-            systemSymbolName: isFavorite ? "heart.fill" : "heart",
-            accessibilityDescription: localized("收藏")
-        )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+        updateHoverFavoriteImage(isFavorite: isFavorite)
         updateCapsuleTint(isFavorite: isFavorite)
         refreshTrackingArea()
 
@@ -786,16 +975,46 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         }
 
         updateExcerptControls(isExcerpt: isExcerptDisplay)
+        layoutToast()
         if !settings.showHoverControls {
             hoverCapsule.alphaValue = 0
         }
     }
 
+    /// Left clicks anywhere outside the poem body clear the old selection
+    /// before normal hit-testing (buttons, capsule, background drag).
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, let content = contentView {
+            let point = content.convert(event.locationInWindow, from: nil)
+            let hit = content.hitTest(point)
+            if hit !== bodyView && hit !== verticalView {
+                clearTextSelection()
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    private func updateHoverFavoriteImage(isFavorite: Bool) {
+        let desc = isFavorite ? localized("取消收藏") : localized("收藏")
+        favButton.image = PoementVisuals.symbol(
+            isFavorite ? ["heart.fill"] : ["heart"],
+            accessibilityDescription: desc,
+            pointSize: 12,
+            weight: .medium
+        )
+    }
+
     private func updateExcerptControls(isExcerpt: Bool) {
         favButton.isEnabled = !isExcerpt
         favButton.alphaValue = isExcerpt ? 0.32 : 1.0
-        favButton.toolTip = isExcerpt ? localized("旧摘不支持整首收藏") : localized("收藏 / 取消收藏")
-        copyButton.toolTip = isExcerpt ? localized("复制摘录") : localized("复制全文")
+        let favTip = isExcerpt ? localized("旧摘不支持整首收藏") : (currentIsFavorite ? localized("取消收藏") : localized("收藏"))
+        favButton.toolTip = favTip
+        favButton.setAccessibilityLabel(favTip)
+        let copyDesc = isExcerpt ? localized("复制摘录") : localized("复制全文")
+        if copyButton.toolTip != localized("已复制") {
+            copyButton.toolTip = copyDesc
+            copyButton.setAccessibilityLabel(copyDesc)
+        }
         if isExcerpt {
             expandButton.isHidden = true
         }
@@ -806,9 +1025,11 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         let iconTint = NSColor.white.withAlphaComponent(0.92)
         prevButton.contentTintColor = iconTint
         nextButton.contentTintColor = iconTint
+        // Filled heart uses the measured dark-appearance reference color
+        // (#C66B57) in the forced-dark HUD capsule.
         copyButton.contentTintColor = iconTint
         favButton.contentTintColor = fav
-            ? NSColor(srgbRed: 0.851, green: 0.290, blue: 0.220, alpha: 1.0)
+            ? PoementVisuals.heartColor(for: hoverCapsule.effectiveAppearance)
             : iconTint
     }
 
