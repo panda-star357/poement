@@ -204,4 +204,3 @@ func runSmokeTest() -> Int32 {
     print(String(format: "  desktopRssMB=%.2f peakWithBrowserRssMB=%.2f", desktopRssMB, peakRssMB))
     return (desktopRssMB > 0 && desktopRssMB < 160 && peakRssMB < 240) ? 0 : 1
 }
-

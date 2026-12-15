@@ -796,4 +796,3 @@ func runSelfTest() -> Int32 {
     print("Phases 1-6 (v1.5 + v1.6) regression assertions passed")
     return 0
 }
-

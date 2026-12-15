@@ -734,4 +734,3 @@ func runCaptureExcerptScreenshots(outputDir: String) -> Int32 {
     print("private-excerpts.png / desktop-excerpt.png -> \(outURL.path)")
     return 0
 }
-
