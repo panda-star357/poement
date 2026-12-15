@@ -52,7 +52,7 @@ run_scenario() {
     printf '{"version":1,"entries":[],"pendingIDs":[]}\n' > "$LIB/recycle-bin.json"
     printf '{"favorited":[],"unfavorited":[]}\n' > "$LIB/favorites.json"
     local poem_id="cp-26d573765f9527e5c72b"
-    if [[ "$scenario" == "long" ]]; then poem_id="foreign300-frost-13"; fi
+    if [[ "$scenario" == "long" || "$scenario" == "gestures-long" ]]; then poem_id="foreign300-frost-13"; fi
     python3 - "$LIB" "$scenario" "$appearance" "$poem_id" <<'PY'
 import json, pathlib, sys
 lib, scenario, appearance, poem_id = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
@@ -67,11 +67,12 @@ settings = {
     "intervalMinutes": 5.0, "paused": True, "scope": "all",
     "visualTheme": "nightInk" if appearance == "dark" else "warmPaper",
     "followSystemAppearance": False, "fontStyle": "kaiti",
-    "fontSize": 20.0, "titleFontSize": 22.0, "autoWidth": False, "width": 360.0,
+    "fontSize": 20.0, "titleFontSize": 22.0, "autoWidth": False,
+    "width": 280.0 if scenario == "gestures-long" else 360.0,
     "right": 230.0, "top": 600.0,
     "textColorHex": "#E3DFD5" if appearance == "dark" else "#26231F",
     "showTranslation": True, "readingMode": "zh-first", "foreignDisplayMode": "bilingual",
-    "classicalLayoutMode": "vertical" if scenario == "vertical" else "left",
+    "classicalLayoutMode": "vertical" if scenario in ("vertical", "gestures-vertical") else "left",
     "classicalCentered": False, "minimalMode": False, "seasonalSelection": False,
     "longPoemMode": "scroll", "enableFadeTransition": False, "pauseOnHoverOrScroll": True,
     "balanceCategories": False, "balanceAuthors": False, "useSqrtAuthorWeight": True,
@@ -138,6 +139,9 @@ else
     run_scenario long-dark long dark
     run_scenario vertical-dark vertical dark
     run_scenario vertical-light vertical light
+    run_scenario gestures-dark gestures dark
+    run_scenario gestures-vertical-dark gestures-vertical dark
+    run_scenario gestures-long-dark gestures-long dark
 fi
 
 if [[ "$fail" -ne 0 ]]; then
@@ -148,4 +152,4 @@ if [[ "$blocked" -ne 0 ]]; then
     echo "DESKTOP-SELECTION-FOREGROUND BLOCKED (session locked or accessibility unavailable; logs in $OUT)" >&2
     exit 2
 fi
-echo "DESKTOP-SELECTION-FOREGROUND PASS scenarios=short(dark/light) unlocked long-scroll vertical(dark/light) real-os-cgevents=true"
+echo "DESKTOP-SELECTION-FOREGROUND PASS scenarios=short(dark/light) unlocked long-scroll vertical(dark/light) gestures(horizontal/vertical/long-bilingual) real-os-cgevents=true"

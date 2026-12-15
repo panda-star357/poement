@@ -1911,6 +1911,10 @@ func runManagementTest() -> Int32 {
             return failure
         }
 
+        if let failure = runPinControlTests(root: tmp, settings: settings) {
+            return failure
+        }
+
         guard mgmtAssert(publicHash(tmp) == fixture.publicHash, "management operations modified public-poems.json") else { return 1 }
 
         print("MANAGEMENT-TEST PASS")
@@ -3682,7 +3686,263 @@ private func runUI171Tests(root: URL, settings: AppSettings) -> Int32? {
 
 // MARK: - Desktop in-place text selection, copy/lookup/extract (1.7.1 §8)
 
-private func dsMouseEvent(_ type: NSEvent.EventType, windowPoint: NSPoint, window: NSWindow) -> NSEvent {
+private func runPinControlTests(root: URL, settings: AppSettings) -> Int32? {
+    let fm = FileManager.default
+    do {
+        guard let bundledDir = LibraryStore.bundledLibraryDirectory() else { return mgmtFail("pin-control: bundled library missing") }
+        let bundledPath = bundledDir.appendingPathComponent("public-poems.json")
+        let officialPoems = try LibraryStore.loadLibrary(from: bundledPath, origin: .publicLib)
+        guard let chunyuan = officialPoems.first(where: { $0.id == "cp-26d573765f9527e5c72b" }) else {
+            return mgmtFail("pin-control: official fixture poem missing")
+        }
+        let libDir = root.appendingPathComponent("pin-control-lib", isDirectory: true)
+        try? fm.removeItem(at: libDir)
+        try fm.createDirectory(at: libDir, withIntermediateDirectories: true)
+        try fm.copyItem(at: bundledPath, to: libDir.appendingPathComponent("public-poems.json"))
+        try writeText("[]\n", to: libDir.appendingPathComponent("my-poems.json"))
+        try writeText("{\"version\":1,\"excerpts\":[]}\n", to: libDir.appendingPathComponent("excerpts.json"))
+        try writeText("{\"version\":1}\n", to: libDir.appendingPathComponent("revisit-state.json"))
+        try writeText("{\"version\":1,\"excludedPoemKeys\":[],\"hiddenPoemKeys\":[]}\n", to: libDir.appendingPathComponent("poem-preferences.json"))
+        try writeText("{\"version\":1,\"entries\":[],\"pendingIDs\":[]}\n", to: libDir.appendingPathComponent("recycle-bin.json"))
+        try writeText("{\"favorited\":[],\"unfavorited\":[]}\n", to: libDir.appendingPathComponent("favorites.json"))
+        let prevOverride = LibraryStore.libraryDirectoryOverride
+        LibraryStore.libraryDirectoryOverride = libDir
+        defer { LibraryStore.libraryDirectoryOverride = prevOverride }
+
+        var live = settings
+        live.followSystemAppearance = false
+        live.visualTheme = .warmPaper
+        live.paused = false
+        live.intervalMinutes = 5
+        live.seasonalSelection = false
+        live.balanceCategories = false
+        live.balanceAuthors = false
+        live.showHoverControls = true
+
+        // ---------- 1. Engine pin semantics (no second state; existing pinCurrentPoem/clearPin) ----------
+        let engine = RotationEngine(settings: live, libraryDir: libDir, persistChanges: true)
+        engine.reloadLibraries(advanceIfNeeded: false)
+        guard let liveChunyuan = engine.poemsByKey[chunyuan.key] else { return mgmtFail("pin-control: live poem missing") }
+        engine.showSpecificPoem(liveChunyuan)
+        guard mgmtAssert(!engine.isEffectivelyPaused && engine.nextScheduledFireDate != nil, "pin-control: normal rotation timer not scheduled") else { return 1 }
+        engine.pinCurrentPoem(.untilManual)
+        guard mgmtAssert(engine.isPinnedActive && engine.pinStatusText == localized("已固定（直到手动解除）"), "pin-control: manual pin status wrong: \(String(describing: engine.pinStatusText))"),
+              mgmtAssert(engine.isEffectivelyPaused && engine.nextScheduledFireDate == nil, "pin-control: pin did not pause rotation"),
+              mgmtAssert(!engine.settings.paused, "pin-control: pin mutated paused setting"),
+              mgmtAssert(engine.currentPoem?.key == liveChunyuan.key, "pin-control: pin changed current poem") else { return 1 }
+        // Automatic rotation/wake must not change the pinned poem.
+        engine.handleSystemWake(now: Date().addingTimeInterval(7200))
+        guard mgmtAssert(engine.currentPoem?.key == liveChunyuan.key && engine.isPinnedActive, "pin-control: wake changed pinned poem") else { return 1 }
+        let persistedPin = LibraryStore.loadReadingState()
+        guard mgmtAssert(persistedPin.pinnedPoemKey == liveChunyuan.key && persistedPin.pinUntilManual && persistedPin.pinExpiresAt == nil, "pin-control: pin not persisted through existing ReadingState") else { return 1 }
+        engine.stop()
+
+        // Pinned poem survives a real engine restart (same persisted reading-state).
+        let restarted = RotationEngine(settings: live, libraryDir: libDir, persistChanges: true)
+        restarted.start()
+        guard mgmtAssert(restarted.currentPoem?.key == liveChunyuan.key, "pin-control: restart did not restore pinned poem: \(String(describing: restarted.currentPoem?.key))"),
+              mgmtAssert(restarted.isPinnedActive && restarted.pinStatusText == localized("已固定（直到手动解除）"), "pin-control: restart lost pinned state"),
+              mgmtAssert(restarted.isEffectivelyPaused && restarted.nextScheduledFireDate == nil, "pin-control: restarted pin did not pause rotation") else { restarted.stop(); return 1 }
+        // Unpin restores the normal interval (and does not mutate settings).
+        restarted.clearPin(save: true)
+        guard mgmtAssert(!restarted.isPinnedActive && restarted.pinStatusText == nil, "pin-control: clearPin did not clear state"),
+              mgmtAssert(!restarted.settings.paused && !restarted.isEffectivelyPaused, "pin-control: clearPin left engine paused"),
+              let resumedFire = restarted.nextScheduledFireDate,
+              mgmtAssert(abs(resumedFire.timeIntervalSinceNow - live.intervalMinutes * 60.0) < 5.0, "pin-control: clearPin did not restore normal interval: \(resumedFire)") else { restarted.stop(); return 1 }
+        let clearedState = LibraryStore.loadReadingState()
+        guard mgmtAssert(clearedState.pinnedPoemKey == nil && !clearedState.pinUntilManual && clearedState.pinExpiresAt == nil, "pin-control: clearPin did not clear persisted state") else { restarted.stop(); return 1 }
+
+        // Manual next clears the pin, changes poem and resumes normal timer.
+        restarted.pinCurrentPoem(.untilManual)
+        let pinnedKeyBeforeNext = restarted.currentPoem?.key
+        restarted.next(isManual: true)
+        guard mgmtAssert(!restarted.isPinnedActive, "pin-control: manual next did not clear pin"),
+              mgmtAssert(restarted.currentPoem?.key != pinnedKeyBeforeNext, "pin-control: manual next did not change poem"),
+              mgmtAssert(restarted.nextScheduledFireDate != nil, "pin-control: manual next did not restore timer"),
+              mgmtAssert(LibraryStore.loadReadingState().pinnedPoemKey == nil, "pin-control: manual next left pinned key in state") else { restarted.stop(); return 1 }
+
+        // Timed menu pin and today pin synchronize status and expiry fields.
+        restarted.pinCurrentPoem(.minutes(30))
+        guard mgmtAssert(restarted.isPinnedActive, "pin-control: timed pin inactive"),
+              mgmtAssert(restarted.pinStatusText?.hasPrefix(localized("已固定（剩余约")) == true, "pin-control: timed pin status wrong: \(String(describing: restarted.pinStatusText))"),
+              mgmtAssert(restarted.isEffectivelyPaused && restarted.nextScheduledFireDate == nil, "pin-control: timed pin did not pause") else { restarted.stop(); return 1 }
+        let timedState = LibraryStore.loadReadingState()
+        guard mgmtAssert(timedState.pinnedPoemKey == restarted.currentPoem?.key && !timedState.pinUntilManual, "pin-control: timed pin state wrong"),
+              mgmtAssert((timedState.pinExpiresAt?.timeIntervalSinceNow ?? 0) > 29 * 60, "pin-control: timed pin expiry wrong") else { restarted.stop(); return 1 }
+        restarted.clearPin(save: true)
+        guard mgmtAssert(restarted.nextScheduledFireDate != nil, "pin-control: clearing timed pin did not resume timer") else { restarted.stop(); return 1 }
+        restarted.pinCurrentPoem(.untilEndOfToday)
+        let todayState = LibraryStore.loadReadingState()
+        guard mgmtAssert(restarted.isPinnedActive && restarted.pinStatusText == localized("今日已固定"), "pin-control: today pin status wrong: \(String(describing: restarted.pinStatusText))"),
+              mgmtAssert(!todayState.pinUntilManual && (todayState.pinExpiresAt?.timeIntervalSinceNow ?? 0) > 0, "pin-control: today pin expiry missing") else { restarted.stop(); return 1 }
+        restarted.clearPin(save: true)
+        restarted.stop()
+
+        // Originally paused state stays paused before and after pin/unpin.
+        var pausedSettings = live
+        pausedSettings.paused = true
+        let pausedEngine = RotationEngine(settings: pausedSettings, libraryDir: libDir, persistChanges: false)
+        pausedEngine.reloadLibraries(advanceIfNeeded: false)
+        if let cur = pausedEngine.poemsByKey[chunyuan.key] { pausedEngine.showSpecificPoem(cur) }
+        guard mgmtAssert(pausedEngine.isEffectivelyPaused && pausedEngine.nextScheduledFireDate == nil, "pin-control: originally paused engine not paused") else { pausedEngine.stop(); return 1 }
+        pausedEngine.pinCurrentPoem(.untilManual)
+        guard mgmtAssert(pausedEngine.isPinnedActive && pausedEngine.nextScheduledFireDate == nil, "pin-control: pin on paused engine") else { pausedEngine.stop(); return 1 }
+        pausedEngine.clearPin(save: false)
+        guard mgmtAssert(!pausedEngine.isPinnedActive && pausedEngine.settings.paused, "pin-control: unpin cleared original paused setting"),
+              mgmtAssert(pausedEngine.isEffectivelyPaused && pausedEngine.nextScheduledFireDate == nil, "pin-control: unpin resumed timer while originally paused") else { pausedEngine.stop(); return 1 }
+        pausedEngine.stop()
+
+        // Timed expiry fires, clears pin and restores normal rotation.
+        var expiringState = ReadingState()
+        expiringState.pinnedPoemKey = chunyuan.key
+        expiringState.lastDisplayedKey = chunyuan.key
+        expiringState.pinExpiresAt = Date().addingTimeInterval(1.3)
+        expiringState.pinUntilManual = false
+        try LibraryStore.saveReadingState(expiringState)
+        let expiryEngine = RotationEngine(settings: live, libraryDir: libDir, persistChanges: true)
+        expiryEngine.start()
+        guard mgmtAssert(expiryEngine.isPinnedActive && expiryEngine.nextScheduledFireDate == nil, "pin-control: short timed pin not active at start") else { expiryEngine.stop(); return 1 }
+        RunLoop.current.run(until: Date().addingTimeInterval(2.0))
+        guard mgmtAssert(!expiryEngine.isPinnedActive && expiryEngine.pinStatusText == nil, "pin-control: timed pin did not expire"),
+              mgmtAssert(!expiryEngine.settings.paused && expiryEngine.nextScheduledFireDate != nil, "pin-control: expiry did not restore normal rotation"),
+              mgmtAssert(LibraryStore.loadReadingState().pinnedPoemKey == nil, "pin-control: expiry left persisted pin") else { expiryEngine.stop(); return 1 }
+        expiryEngine.stop()
+
+        // ---------- 2. Desktop card paperclip UI/layout and state gating ----------
+        var stubPinned = false
+        var toggleCalls = 0
+        let dw = DesktopPoemWindow()
+        dw.pinStateProvider = { stubPinned }
+        dw.onTogglePin = {
+            toggleCalls += 1
+            stubPinned.toggle()
+        }
+        let cardSettings = live
+        func renderCard(poem: NormalizedPoem?, warnings: [String] = [], pinNote: String? = nil, settings: AppSettings = cardSettings) {
+            dw.render(poem: poem, isFavorite: false, canGoPrevious: true, warnings: warnings, settings: settings, isNewPoem: true, pinNote: pinNote)
+            dw.contentView?.layoutSubtreeIfNeeded()
+        }
+        renderCard(poem: liveChunyuan)
+        let baseFrame = dw.frame
+        let rootBounds = dw.testingRootContainerBounds
+        guard mgmtAssert(dw.testingPinButtonHidden, "pin-control: unpinned paperclip visible without hover"),
+              mgmtAssert(dw.testingHoverCapsule.isHidden && dw.testingHoverCapsule.alphaValue == 0, "pin-control: hover toolbar visible without hover"),
+              mgmtAssert(dw.testingHoverButtons.count == 4 && dw.testingHoverButtons.allSatisfy(\.isHidden), "pin-control: other hover buttons visible without hover"),
+              mgmtAssert(dw.testingPinButton.image != nil && dw.testingPinButton.image?.isTemplate == true, "pin-control: paperclip is not a template native symbol"),
+              mgmtAssert(dw.testingPinButton.toolTip == localized("固定当前诗（直到手动解除）"), "pin-control: unpinned tooltip wrong: \(String(describing: dw.testingPinButton.toolTip))"),
+              mgmtAssert(dw.testingPinCapsule.appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua && dw.testingPinCapsule.material == .hudWindow, "pin-control: pin capsule contrast style wrong"),
+              mgmtAssert(dw.testingPinCapsule.layer?.cornerCurve == .continuous, "pin-control: pin capsule not continuous corner") else { return 1 }
+
+        // Hover reveals paperclip + four existing buttons; no overlap.
+        dw.testingShowHoverCapsule(true)
+        let pinFrameHover = dw.testingPinCapsuleFrame
+        let hoverFrame = dw.testingHoverCapsuleFrame
+        guard mgmtAssert(!dw.testingPinButtonHidden, "pin-control: paperclip not visible on hover"),
+              mgmtAssert(!dw.testingHoverCapsule.isHidden && dw.testingHoverCapsule.alphaValue == 1, "pin-control: hover toolbar not visible on hover"),
+              mgmtAssert(dw.testingHoverButtons.allSatisfy { !$0.isHidden }, "pin-control: existing hover buttons missing on hover"),
+              mgmtAssert(!hoverFrame.intersects(pinFrameHover), "pin-control: hover capsule overlaps paperclip") else { return 1 }
+
+        // Real button action pins via closure; still hovering shows all tools.
+        dw.testingPinButton.performClick(nil)
+        guard mgmtAssert(toggleCalls == 1 && stubPinned, "pin-control: paperclip click did not toggle state"),
+              mgmtAssert(!dw.testingPinButtonHidden && !dw.testingHoverCapsule.isHidden, "pin-control: pinned hover state wrong"),
+              mgmtAssert(dw.testingPinButton.toolTip == localized("解除固定"), "pin-control: pinned tooltip wrong: \(String(describing: dw.testingPinButton.toolTip))") else { return 1 }
+
+        // Mouse leaves: only subtle paperclip remains, other buttons hidden, same position, inside top padding.
+        dw.testingShowHoverCapsule(false)
+        let pinFrameCompact = dw.testingPinCapsuleFrame
+        guard mgmtAssert(!dw.testingPinButtonHidden && !dw.testingPinCapsule.isHidden, "pin-control: pinned paperclip not always visible"),
+              mgmtAssert(dw.testingHoverCapsule.isHidden && dw.testingHoverCapsule.alphaValue == 0, "pin-control: hover toolbar visible when pinned and idle"),
+              mgmtAssert(dw.testingHoverButtons.allSatisfy(\.isHidden), "pin-control: other buttons remain visible when pinned and idle"),
+              mgmtAssert(dw.testingPinCapsule.alphaValue > 0.5 && dw.testingPinCapsule.alphaValue < 1.0, "pin-control: idle pinned paperclip not subtle: \(dw.testingPinCapsule.alphaValue)"),
+              mgmtAssert(pinFrameCompact == pinFrameHover, "pin-control: paperclip moved between hover and compact states: \(pinFrameHover) vs \(pinFrameCompact)"),
+              mgmtAssert(pinFrameCompact.maxY <= rootBounds.maxY + 0.5 && pinFrameCompact.minY >= rootBounds.maxY - 24 - 0.5, "pin-control: paperclip outside top padding band: \(pinFrameCompact) root=\(rootBounds)"),
+              mgmtAssert(!pinFrameCompact.intersects(dw.testingScrollContainerFrame), "pin-control: paperclip overlaps body viewport"),
+              mgmtAssert(!pinFrameCompact.intersects(dw.testingSealBadgeFrame), "pin-control: paperclip overlaps seal"),
+              mgmtAssert(!pinFrameCompact.intersects(dw.testingEyebrowView.frame), "pin-control: paperclip overlaps eyebrow/header row"),
+              mgmtAssert(dw.frame == baseFrame, "pin-control: pinning changed card frame: \(baseFrame) -> \(dw.frame)") else { return 1 }
+
+        // Direct click on always-visible pinned paperclip unpins while position locked.
+        guard mgmtAssert(!dw.isMovableByWindowBackground, "pin-control: setup window should be locked") else { return 1 }
+        dw.testingPinButton.performClick(nil)
+        guard mgmtAssert(toggleCalls == 2 && !stubPinned, "pin-control: compact paperclip click did not unpin"),
+              mgmtAssert(dw.testingPinButtonHidden, "pin-control: paperclip visible after unpin without hover"),
+              mgmtAssert(dw.testingHoverCapsule.isHidden, "pin-control: hover toolbar visible after unpin without hover"),
+              mgmtAssert(dw.frame == baseFrame, "pin-control: unpinning changed card frame") else { return 1 }
+
+        // Hover pinned -> all controls visible again; exit hides others.
+        stubPinned = true
+        renderCard(poem: liveChunyuan, pinNote: localized("已固定（直到手动解除）"))
+        guard mgmtAssert(!dw.testingPinButtonHidden && dw.testingHoverCapsule.isHidden, "pin-control: pinned compact after render wrong") else { return 1 }
+        dw.testingShowHoverCapsule(true)
+        guard mgmtAssert(!dw.testingHoverCapsule.isHidden && dw.testingHoverButtons.allSatisfy { !$0.isHidden } && dw.testingPinCapsule.alphaValue == 1, "pin-control: hovering pinned card did not reveal all tools") else { return 1 }
+        dw.testingShowHoverCapsule(false)
+        guard mgmtAssert(dw.testingHoverButtons.allSatisfy(\.isHidden) && !dw.testingPinButtonHidden, "pin-control: pinned hover did not collapse back to paperclip") else { return 1 }
+
+        // Old excerpt, empty/no poem and recovery hint must never show or pin the underlying poem.
+        let excerpt = PoemExcerpt(
+            id: "pin-old-excerpt", createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            poemKey: liveChunyuan.key, poemOrigin: "public", poemID: liveChunyuan.id,
+            title: "春怨", author: "金昌绪", originalTitle: nil, originalAuthor: nil,
+            text: "打起黄莺儿，", textType: .original, language: "zh", translator: nil,
+            sourceCollection: nil, sourceNumber: nil, sourceTextSnapshot: nil, translationSnapshot: nil,
+            sourceIdentityFingerprint: nil, sourceFingerprint: nil, sourceDetached: nil
+        )
+        let togglesBeforeGated = toggleCalls
+        stubPinned = true
+        renderCard(poem: ExcerptDisplayBuilder.poem(for: excerpt), pinNote: localized("偶遇旧摘"))
+        dw.testingShowHoverCapsule(true)
+        guard mgmtAssert(dw.testingPinButtonHidden, "pin-control: paperclip visible on old excerpt"),
+              mgmtAssert(!dw.testingHoverCapsule.isHidden && dw.testingHoverButtons.allSatisfy { !$0.isHidden }, "pin-control: excerpt hover buttons wrong") else { return 1 }
+        dw.testingPinButton.performClick(nil)
+        guard mgmtAssert(toggleCalls == togglesBeforeGated, "pin-control: old excerpt click toggled underlying pin") else { return 1 }
+        renderCard(poem: nil, warnings: [localized("管理状态恢复提示")])
+        dw.testingShowHoverCapsule(true)
+        guard mgmtAssert(dw.testingPinButtonHidden, "pin-control: paperclip visible on no-poem/recovery hint") else { return 1 }
+        dw.testingPinButton.performClick(nil)
+        guard mgmtAssert(toggleCalls == togglesBeforeGated, "pin-control: no-poem/recovery hint click toggled pin") else { return 1 }
+
+        // Layout variants: horizontal/vertical, dark/light, minimal, transparent keep paperclip inside top padding without overlap.
+        dw.testingShowHoverCapsule(false)
+        let variants: [(String, VisualTheme, ClassicalLayoutMode, Bool)] = [
+            ("horizontal-dark", .nightInk, .left, false),
+            ("horizontal-light", .warmPaper, .left, false),
+            ("vertical-dark", .nightInk, .vertical, false),
+            ("vertical-minimal-light", .celadon, .vertical, true),
+            ("horizontal-minimal-dark", .nightInk, .left, true),
+            ("transparent-minimal", .transparent, .left, true)
+        ]
+        for variant in variants {
+            var vs = live
+            vs.visualTheme = variant.1
+            vs.classicalLayoutMode = variant.2
+            vs.minimalMode = variant.3
+            vs.autoWidth = false
+            vs.width = 320
+            stubPinned = false
+            renderCard(poem: liveChunyuan, settings: vs)
+            let unpinnedFrame = dw.frame
+            stubPinned = true
+            renderCard(poem: liveChunyuan, pinNote: localized("已固定（直到手动解除）"), settings: vs)
+            let pad: CGFloat = variant.1 == .transparent ? 16 : 24
+            let bounds = dw.testingRootContainerBounds
+            let pf = dw.testingPinCapsuleFrame
+            let verticalFrame = variant.2 == .vertical ? (dw.testingVerticalViewFrame ?? .zero) : dw.testingScrollContainerFrame
+            guard mgmtAssert(!dw.testingPinButtonHidden && dw.testingHoverCapsule.isHidden && dw.testingHoverButtons.allSatisfy(\.isHidden), "pin-control: \(variant.0) compact pin visibility wrong"),
+                  mgmtAssert(pf.maxY <= bounds.maxY + 0.5 && pf.minY >= bounds.maxY - pad - 0.5, "pin-control: \(variant.0) paperclip outside top padding: \(pf) bounds=\(bounds) pad=\(pad)"),
+                  mgmtAssert(!pf.intersects(verticalFrame), "pin-control: \(variant.0) paperclip overlaps content frame \(verticalFrame)"),
+                  mgmtAssert(!pf.intersects(dw.testingSealBadgeFrame), "pin-control: \(variant.0) paperclip overlaps seal \(dw.testingSealBadgeFrame)"),
+                  mgmtAssert(dw.frame == unpinnedFrame, "pin-control: \(variant.0) card size changed when pinned: \(unpinnedFrame) -> \(dw.frame)") else { return 1 }
+        }
+        dw.close()
+        print("PIN-CONTROL-TEST PASS manual=toggle/persist/restart/auto-stable/unpin-resume/manual-next/timed/today/expiry/paused-preserved layout=horizontal/vertical/dark/light/minimal/transparent gating=excerpt/no-poem/hint")
+        return nil
+    } catch {
+        return mgmtFail("pin-control test error: \(error.localizedDescription)")
+    }
+}
+
+private func dsMouseEvent(_ type: NSEvent.EventType, windowPoint: NSPoint, window: NSWindow, clickCount: Int = 1) -> NSEvent {
     NSEvent.mouseEvent(
         with: type,
         location: windowPoint,
@@ -3691,7 +3951,7 @@ private func dsMouseEvent(_ type: NSEvent.EventType, windowPoint: NSPoint, windo
         windowNumber: window.windowNumber,
         context: nil,
         eventNumber: 0,
-        clickCount: 1,
+        clickCount: clickCount,
         pressure: 1
     )!
 }
@@ -3807,6 +4067,144 @@ private func runDesktopSelectionTests(root: URL, settings: AppSettings) -> Int32
         body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: windowPoint(pBefore1, in: body), window: window))
         guard mgmtAssert(body.selectedRange == NSRange(location: 1, length: 7) && body.selectedText == expectedZh, "reverse drag selection differs") else { return 1 }
 
+        // ---------- 1b. Native click-count gestures: double-click word, triple-click sentence, sentence drag ----------
+        func centerWindowPoint(_ index: Int, in view: OutlinedTextView, window win: NSWindow) -> NSPoint? {
+            guard let center = view.testingGlyphCenter(forCharacterIndex: index) else { return nil }
+            return view.convert(center, to: nil)
+        }
+        func clickSequence(_ count: Int, at index: Int, in view: OutlinedTextView, window win: NSWindow) {
+            guard let wp = centerWindowPoint(index, in: view, window: win) else { return }
+            for click in 1...count {
+                view.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: wp, window: win, clickCount: click))
+                view.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: wp, window: win, clickCount: click))
+            }
+        }
+        // Double-click on 黄 / 莺 selects the Chinese word 黄莺 (natural segmentation, not a 4-char window).
+        body.clearSelection()
+        guard let huangPoint = centerWindowPoint(2, in: body, window: window),
+              let yingPoint = centerWindowPoint(3, in: body, window: window) else { return mgmtFail("double-click glyph centers missing") }
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: huangPoint, window: window, clickCount: 1))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: huangPoint, window: window, clickCount: 1))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: huangPoint, window: window, clickCount: 2))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: huangPoint, window: window, clickCount: 2))
+        guard mgmtAssert(body.selectedText == "黄莺", "double-click 黄莺 word selection wrong: \(body.selectedText.debugDescription)"),
+              mgmtAssert(body.selectedRange == NSRange(location: 2, length: 2), "double-click 黄莺 range wrong: \(body.selectedRange)"),
+              mgmtAssert(body.testingSelectionRects().count == 1, "double-click 黄莺 contiguous highlight rect count: \(body.testingSelectionRects().count)") else { return 1 }
+        // Double-clicking the second character (莺) selects the same word.
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: yingPoint, window: window, clickCount: 2))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: yingPoint, window: window, clickCount: 2))
+        guard mgmtAssert(body.selectedText == "黄莺", "double-click on 莺 word selection wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        // Triple-click selects the whole semantic line including its comma punctuation.
+        body.clearSelection()
+        clickSequence(3, at: 1, in: body, window: window)
+        guard mgmtAssert(body.selectedText == "打起黄莺儿，", "triple-click whole sentence wrong: \(body.selectedText.debugDescription)"),
+              mgmtAssert(body.selectedRange == NSRange(location: 0, length: 6), "triple-click sentence range wrong: \(body.selectedRange)"),
+              mgmtAssert(body.testingSelectionRects().count == 1, "triple-click sentence highlight rects: \(body.testingSelectionRects().count)") else { return 1 }
+        // Triple-click on line 2 selects exactly line 2 (not line 1 or 3).
+        body.clearSelection()
+        clickSequence(3, at: 8, in: body, window: window)
+        guard mgmtAssert(body.selectedText == "莫教枝上啼。", "triple-click second sentence wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        // Third-click hold + drag to the next sentence selects two semantic sentences with the meaningful newline.
+        body.clearSelection()
+        interactionStates.removeAll()
+        guard let line1Point = centerWindowPoint(1, in: body, window: window),
+              let line2Point = centerWindowPoint(8, in: body, window: window) else { return 1 }
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: line1Point, window: window, clickCount: 1))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: line1Point, window: window, clickCount: 1))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: line1Point, window: window, clickCount: 2))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: line1Point, window: window, clickCount: 2))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: line1Point, window: window, clickCount: 3))
+        guard mgmtAssert(body.selectedText == "打起黄莺儿，", "third-click down sentence selection wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: line2Point, window: window, clickCount: 3))
+        let expectedTwo = "打起黄莺儿，\n莫教枝上啼。"
+        guard mgmtAssert(body.selectedText == expectedTwo, "third-click drag two sentences wrong: \(body.selectedText.debugDescription)"),
+              mgmtAssert(body.testingSelectionRects().count == 2, "two-sentence highlight rects: \(body.testingSelectionRects().count)") else { return 1 }
+        // Dragging back to the anchor retracts sentence-by-sentence.
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: line1Point, window: window, clickCount: 3))
+        guard mgmtAssert(body.selectedText == "打起黄莺儿，", "third-click drag retraction wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: line1Point, window: window, clickCount: 3))
+        guard mgmtAssert(body.selectedText == "打起黄莺儿，", "mouseUp lost retracted sentence selection") else { return 1 }
+        // Reverse: anchor on line 2, drag up to line 1 -> same two-sentence range; drag back to line 2 -> retract.
+        body.clearSelection()
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: line2Point, window: window, clickCount: 1))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: line2Point, window: window, clickCount: 1))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: line2Point, window: window, clickCount: 2))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: line2Point, window: window, clickCount: 2))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: line2Point, window: window, clickCount: 3))
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: line1Point, window: window, clickCount: 3))
+        guard mgmtAssert(body.selectedText == expectedTwo, "reverse sentence drag wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: line2Point, window: window, clickCount: 3))
+        guard mgmtAssert(body.selectedText == "莫教枝上啼。", "reverse sentence drag retraction wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: line2Point, window: window, clickCount: 3))
+        // Double-click word drag extends/retracts by whole words and selects 黄莺 again when returning.
+        body.clearSelection()
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: huangPoint, window: window, clickCount: 1))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: huangPoint, window: window, clickCount: 1))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: huangPoint, window: window, clickCount: 2))
+        guard let erPoint = centerWindowPoint(4, in: body, window: window) else { return 1 }
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: erPoint, window: window, clickCount: 2))
+        guard mgmtAssert(body.selectedText == "黄莺儿", "double-click word drag expansion wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: huangPoint, window: window, clickCount: 2))
+        guard mgmtAssert(body.selectedText == "黄莺", "double-click word drag retraction wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: huangPoint, window: window, clickCount: 2))
+        // Same-line punctuation splits sentences; double/triple clicks use native event.clickCount.
+        let multiLine = "寻梦？撑一支长篙，春眠不觉晓，处处闻啼鸟。夜来风雨声，花落知多少。"
+        guard let multiUnits = Optional(PoementTextUnits.sentenceUnits(in: multiLine as NSString)) else { return 1 }
+        let multiStrings = multiUnits.map { (multiLine as NSString).substring(with: $0) }
+        guard mgmtAssert(multiStrings == ["寻梦？", "撑一支长篙，春眠不觉晓，处处闻啼鸟。", "夜来风雨声，花落知多少。"], "same-line punctuation sentence split wrong: \(multiStrings)"),
+              mgmtAssert(PoementTextUnits.sentenceUnits(in: "第一句。\n\n第二句。" as NSString).map { ("第一句。\n\n第二句。" as NSString).substring(with: $0) } == ["第一句。", "第二句。"], "blank line became a sentence unit") else { return 1 }
+        // A >4-character Chinese token is kept whole (no hard 4-char limit).
+        let dtyNS = "但愿人长久，千里共婵娟。" as NSString
+        let dtyUnits = PoementTextUnits.wordUnits(in: dtyNS)
+        guard let dtyLong = dtyUnits.first(where: { dtyNS.substring(with: $0) == "但愿人长久" }) else {
+            return mgmtFail("natural Chinese token > 4 characters missing: \(dtyUnits.map { dtyNS.substring(with: $0) })")
+        }
+        guard mgmtAssert(dtyLong.length == 5, "Chinese long word truncated: \(dtyLong)") else { return 1 }
+
+        // Synthetic narrow view: soft-wrapped sentence selection keeps semantic sentence and punctuation, no soft newlines inserted.
+        let softText = "这是第一句非常非常长的诗句需要在窄列里软折成好几行但仍然是一句，不能因为折行而断开。第二句也写得足够长，用来验证标点分句、反向扩选和回缩。"
+        let softWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 180), styleMask: [.borderless], backing: .buffered, defer: false)
+        let gesturePalette = PoemAttributedBuilder.palette(for: sel, isSystemDark: false)
+        let softView = OutlinedTextView()
+        softView.allowsTextSelection = true
+        softView.update(attributedString: NSAttributedString(string: softText, attributes: [
+            .font: NSFont.systemFont(ofSize: 16),
+            .foregroundColor: NSColor.labelColor
+        ]), width: 130, palette: gesturePalette)
+        softView.frame = NSRect(x: 0, y: 0, width: 130, height: max(60, softView.contentHeight))
+        softWindow.contentView?.addSubview(softView)
+        softWindow.contentView?.layoutSubtreeIfNeeded()
+        let softNS = softText as NSString
+        let s1Range = softNS.range(of: "这是第一句")
+        let s2Range = softNS.range(of: "第二句")
+        guard s1Range.location != NSNotFound, s2Range.location != NSNotFound else { return mgmtFail("soft sentence fixture missing") }
+        guard let softS1 = centerWindowPoint(s1Range.location + 2, in: softView, window: softWindow),
+              let softS2 = centerWindowPoint(s2Range.location + 3, in: softView, window: softWindow) else { return mgmtFail("soft sentence glyph centers missing") }
+        softView.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: softS1, window: softWindow, clickCount: 1))
+        softView.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: softS1, window: softWindow, clickCount: 1))
+        softView.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: softS1, window: softWindow, clickCount: 2))
+        softView.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: softS1, window: softWindow, clickCount: 2))
+        softView.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: softS1, window: softWindow, clickCount: 3))
+        softView.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: softS1, window: softWindow, clickCount: 3))
+        let sentence1 = "这是第一句非常非常长的诗句需要在窄列里软折成好几行但仍然是一句，不能因为折行而断开。"
+        let sentence2 = "第二句也写得足够长，用来验证标点分句、反向扩选和回缩。"
+        guard mgmtAssert(softView.selectedText == sentence1, "soft-wrapped triple-click sentence wrong: \(softView.selectedText.debugDescription)"),
+              mgmtAssert(softView.testingSelectionRects().count >= 2, "soft-wrap sentence did not wrap across multiple visual lines: \(softView.testingSelectionRects().count)"),
+              mgmtAssert(!softView.selectedText.contains("\n"), "soft wrap inserted newline into copied sentence: \(softView.selectedText.debugDescription)") else { return 1 }
+        // Third click forward to sentence 2 -> both sentences; reverse/retraction back to sentence 1.
+        softView.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: softS1, window: softWindow, clickCount: 1))
+        softView.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: softS1, window: softWindow, clickCount: 1))
+        softView.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: softS1, window: softWindow, clickCount: 2))
+        softView.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: softS1, window: softWindow, clickCount: 2))
+        softView.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: softS1, window: softWindow, clickCount: 3))
+        softView.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: softS2, window: softWindow, clickCount: 3))
+        guard mgmtAssert(softView.selectedText == sentence1 + sentence2, "soft-wrap two-sentence drag wrong: \(softView.selectedText.debugDescription)") else { return 1 }
+        softView.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: softS1, window: softWindow, clickCount: 3))
+        guard mgmtAssert(softView.selectedText == sentence1, "soft-wrap sentence retraction wrong") else { return 1 }
+        softView.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: softS1, window: softWindow, clickCount: 3))
+        // Restore the cross-line character selection used by the following menu/extract assertions.
+        body.testingSelectCharacters(from: 1, to: 8)
+
         // Selection context menu keeps the selection and offers Extract / Copy / Look Up.
         let selRect = body.testingSelectionRects()[0]
         let selPoint = NSPoint(x: selRect.midX, y: selRect.midY)
@@ -3906,6 +4304,68 @@ private func runDesktopSelectionTests(root: URL, settings: AppSettings) -> Int32
               mgmtAssert(firstLines.contains("\n"), "bilingual selection missing meaningful newline"),
               mgmtAssert(!firstLines.contains("采花") && !firstLines.contains("Flower-gathering"), "bilingual selection included title") else { return 1 }
 
+        // ---------- 2b. Bilingual 《采花》 native click gestures ----------
+        // English whole word (7 letters, no 4-letter cap) and Chinese word selection stay in their own language lines.
+        flowerScroll.contentView.scroll(to: .zero)
+        flowerScroll.reflectScrolledClipView(flowerScroll.contentView)
+        let flowerNS = flowerString as NSString
+        let morningRange = flowerNS.range(of: "morning")
+        let firstEnLineRange = flowerNS.range(of: "I LEFT you in the morning,")
+        let firstZhLineRange = flowerNS.range(of: "清晨我离开你，")
+        let secondZhLineRange = flowerNS.range(of: "在清晨的光里，")
+        guard morningRange.location != NSNotFound, firstEnLineRange.location != NSNotFound,
+              firstZhLineRange.location != NSNotFound, secondZhLineRange.location != NSNotFound else { return mgmtFail("flower gesture ranges missing") }
+        func flowerCenter(_ index: Int) -> NSPoint? {
+            guard let c = body.testingGlyphCenter(forCharacterIndex: index) else { return nil }
+            return body.convert(c, to: nil)
+        }
+        guard let morningPoint = flowerCenter(morningRange.location + 2),
+              let enLinePoint = flowerCenter(firstEnLineRange.location + 1),
+              let zhLinePoint = flowerCenter(firstZhLineRange.location + 1),
+              let secondZhPoint = flowerCenter(secondZhLineRange.location + 1) else { return mgmtFail("flower gesture centers missing") }
+        body.clearSelection()
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: morningPoint, window: window, clickCount: 1))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: morningPoint, window: window, clickCount: 1))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: morningPoint, window: window, clickCount: 2))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: morningPoint, window: window, clickCount: 2))
+        guard mgmtAssert(body.selectedText == "morning", "English double-click whole word wrong: \(body.selectedText.debugDescription)"),
+              mgmtAssert(body.selectedText.count == 7, "English word truncated to <=4 chars: \(body.selectedText.debugDescription)") else { return 1 }
+        // English line triple-click keeps punctuation and does not include the Chinese translation line.
+        body.clearSelection()
+        clickSequence(3, at: firstEnLineRange.location + 1, in: body, window: window)
+        guard mgmtAssert(body.selectedText == "I LEFT you in the morning,", "English triple-click sentence wrong: \(body.selectedText.debugDescription)"),
+              mgmtAssert(!body.selectedText.contains("清晨") && !body.selectedText.contains("\n"), "English sentence mixed translation/newline: \(body.selectedText.debugDescription)") else { return 1 }
+        // Copy from the triple-click selection uses the existing selection menu.
+        if let enSelRect = body.testingSelectionRects().first {
+            guard let enMenu = body.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(NSPoint(x: enSelRect.midX, y: enSelRect.midY), in: body), window: window)) else { return mgmtFail("sentence menu missing") }
+            NSPasteboard.general.clearContents()
+            enMenu.performActionForItem(at: 1)
+            body.menuDidClose(enMenu)
+            guard mgmtAssert(NSPasteboard.general.string(forType: .string) == "I LEFT you in the morning,", "triple-click sentence copy wrong: \(String(describing: NSPasteboard.general.string(forType: .string)).debugDescription)") else { return 1 }
+        }
+        // Chinese translation line triple-click selects only that translation sentence.
+        body.clearSelection()
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: zhLinePoint, window: window, clickCount: 1))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: zhLinePoint, window: window, clickCount: 1))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: zhLinePoint, window: window, clickCount: 2))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: zhLinePoint, window: window, clickCount: 2))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: zhLinePoint, window: window, clickCount: 3))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: zhLinePoint, window: window, clickCount: 3))
+        guard mgmtAssert(body.selectedText == "清晨我离开你，", "Chinese translation triple-click sentence wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        // Third click drag across two horizontal bilingual lines, then reverse/retract.
+        body.clearSelection()
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: enLinePoint, window: window, clickCount: 1))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: enLinePoint, window: window, clickCount: 1))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: enLinePoint, window: window, clickCount: 2))
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: enLinePoint, window: window, clickCount: 2))
+        body.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: enLinePoint, window: window, clickCount: 3))
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: secondZhPoint, window: window, clickCount: 3))
+        let twoHorizontal = "I LEFT you in the morning,\n在清晨的光里，"
+        guard mgmtAssert(body.selectedText == twoHorizontal, "bilingual two-line sentence drag wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        body.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: enLinePoint, window: window, clickCount: 3))
+        guard mgmtAssert(body.selectedText == "I LEFT you in the morning,", "bilingual sentence drag retraction wrong: \(body.selectedText.debugDescription)") else { return 1 }
+        body.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: enLinePoint, window: window, clickCount: 3))
+
         // Soft-wrapped standalone view: copying selection must not insert soft newlines.
         let palette = PoemAttributedBuilder.palette(for: sel, isSystemDark: false)
         let wrapView = OutlinedTextView()
@@ -3938,6 +4398,19 @@ private func runDesktopSelectionTests(root: URL, settings: AppSettings) -> Int32
               mgmtAssert(clusterRange.length >= 2, "emoji fixture is not a composed sequence") else { return 1 }
         compView.testingSelectCharacters(from: clusterRange.location, to: NSMaxRange(clusterRange))
         guard mgmtAssert(compView.selectedText == nsComposed.substring(with: clusterRange) && compView.selectedText == "👨‍👩‍👧‍👦", "composed emoji selection wrong: \(compView.selectedText)") else { return 1 }
+        // Double-click fallback keeps a composed emoji sequence whole (never splits it into scalar halves).
+        let compWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 140), styleMask: [.borderless], backing: .buffered, defer: false)
+        compWindow.contentView?.addSubview(compView)
+        compView.frame = NSRect(x: 0, y: 0, width: 200, height: max(40, compView.contentHeight))
+        compWindow.contentView?.layoutSubtreeIfNeeded()
+        guard let compCenter = compView.testingGlyphCenter(forCharacterIndex: 1) else { return mgmtFail("composed emoji double-click center missing") }
+        let compWinPoint = compView.convert(compCenter, to: nil)
+        compView.clearSelection()
+        compView.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: compWinPoint, window: compWindow, clickCount: 1))
+        compView.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: compWinPoint, window: compWindow, clickCount: 1))
+        compView.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: compWinPoint, window: compWindow, clickCount: 2))
+        compView.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: compWinPoint, window: compWindow, clickCount: 2))
+        guard mgmtAssert(compView.selectedText == "👨‍👩‍👧‍👦", "double-click split composed character: \(compView.selectedText.debugDescription)") else { return 1 }
 
         // ---------- 3. Vertical RTL columns selection (春怨) ----------
         var verticalSettings = sel
@@ -3990,6 +4463,75 @@ private func runDesktopSelectionTests(root: URL, settings: AppSettings) -> Int32
         vv.menuDidClose(vExtractMenu)
         guard mgmtAssert(extractRequests == [expectedVertical], "vertical extract text mismatch: \(extractRequests)"),
               mgmtAssert(engine.excerpts.count == 2 && engine.excerpts.contains(where: { $0.text == expectedVertical && $0.poemKey == liveChunyuan.key }), "vertical extract not saved: \(engine.excerpts.map(\.text))") else { return 1 }
+        // ---------- 3b. Vertical multi-click: word, whole column, cross-column sentence drag ----------
+        func verticalWindowPoint(_ charIndex: Int) -> NSPoint? {
+            guard let center = vv.testingGlyphCenter(forCharacterIndex: charIndex) else { return nil }
+            return vv.convert(center, to: nil)
+        }
+        func verticalClicks(_ count: Int, at charIndex: Int) {
+            guard let wp = verticalWindowPoint(charIndex) else { return }
+            for click in 1...count {
+                vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: wp, window: window, clickCount: click))
+                vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: wp, window: window, clickCount: click))
+            }
+        }
+        // Double-click 黄/莺 in the first vertical column -> 黄莺.
+        vv.clearSelection()
+        guard let vHuang = verticalWindowPoint(2), let vYing = verticalWindowPoint(3),
+              let vLine1 = verticalWindowPoint(1), let vLine2 = verticalWindowPoint(6) else { return mgmtFail("vertical gesture centers missing") }
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: vHuang, window: window, clickCount: 1))
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: vHuang, window: window, clickCount: 1))
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: vHuang, window: window, clickCount: 2))
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: vHuang, window: window, clickCount: 2))
+        guard mgmtAssert(vv.selectedText == "黄莺", "vertical double-click 黄莺 wrong: \(vv.selectedText.debugDescription)"),
+              mgmtAssert(vv.selectedRange == NSRange(location: 2, length: 2), "vertical double-click 黄莺 range: \(vv.selectedRange)"),
+              mgmtAssert(vv.selectionRects().count == 2, "vertical double-click 黄莺 highlight boxes: \(vv.selectionRects().count)") else { return 1 }
+        // Double-click on 莺 also selects 黄莺.
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: vYing, window: window, clickCount: 2))
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: vYing, window: window, clickCount: 2))
+        guard mgmtAssert(vv.selectedText == "黄莺", "vertical double-click on 莺 wrong: \(vv.selectedText.debugDescription)") else { return 1 }
+        // Triple-click first column -> whole column sentence (visible text, punctuation omitted by vertical layout).
+        vv.clearSelection()
+        verticalClicks(3, at: 1)
+        guard mgmtAssert(vv.selectedText == "打起黄莺儿", "vertical triple-click column wrong: \(vv.selectedText.debugDescription)"),
+              mgmtAssert(vv.selectionRects().count == 5, "vertical triple-click column boxes: \(vv.selectionRects().count)") else { return 1 }
+        // Third-click hold drag from first column to second column -> two whole columns with newline.
+        vv.clearSelection()
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: vLine1, window: window, clickCount: 1))
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: vLine1, window: window, clickCount: 1))
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: vLine1, window: window, clickCount: 2))
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: vLine1, window: window, clickCount: 2))
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: vLine1, window: window, clickCount: 3))
+        vv.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: vLine2, window: window, clickCount: 3))
+        let expectedTwoColumns = "打起黄莺儿\n莫教枝上啼"
+        guard mgmtAssert(vv.selectedText == expectedTwoColumns, "vertical cross-column sentence drag wrong: \(vv.selectedText.debugDescription)"),
+              mgmtAssert(vv.selectionRects().count == 10, "vertical cross-column sentence boxes: \(vv.selectionRects().count)") else { return 1 }
+        vv.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: vLine1, window: window, clickCount: 3))
+        guard mgmtAssert(vv.selectedText == "打起黄莺儿", "vertical sentence drag retraction wrong: \(vv.selectedText.debugDescription)") else { return 1 }
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: vLine1, window: window, clickCount: 3))
+        // Reverse: anchor second column, drag to first -> same two columns; drag back -> second column only.
+        vv.clearSelection()
+        verticalClicks(3, at: 6)
+        guard mgmtAssert(vv.selectedText == "莫教枝上啼", "vertical triple-click second column wrong: \(vv.selectedText.debugDescription)") else { return 1 }
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: vLine2, window: window, clickCount: 1))
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: vLine2, window: window, clickCount: 1))
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: vLine2, window: window, clickCount: 2))
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: vLine2, window: window, clickCount: 2))
+        vv.mouseDown(with: dsMouseEvent(.leftMouseDown, windowPoint: vLine2, window: window, clickCount: 3))
+        vv.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: vLine1, window: window, clickCount: 3))
+        guard mgmtAssert(vv.selectedText == expectedTwoColumns, "vertical reverse sentence drag wrong: \(vv.selectedText.debugDescription)") else { return 1 }
+        vv.mouseDragged(with: dsMouseEvent(.leftMouseDragged, windowPoint: vLine2, window: window, clickCount: 3))
+        guard mgmtAssert(vv.selectedText == "莫教枝上啼", "vertical reverse sentence retraction wrong: \(vv.selectedText.debugDescription)") else { return 1 }
+        vv.mouseUp(with: dsMouseEvent(.leftMouseUp, windowPoint: vLine2, window: window, clickCount: 3))
+        // Copy the sentence selection using the existing selection context menu.
+        if let vsRect = vv.selectionRects().first {
+            guard let vsMenu = vv.menu(for: dsMouseEvent(.rightMouseDown, windowPoint: windowPoint(NSPoint(x: vsRect.midX, y: vsRect.midY), in: vv), window: window)) else { return mgmtFail("vertical sentence menu missing") }
+            NSPasteboard.general.clearContents()
+            vsMenu.performActionForItem(at: 1)
+            vv.menuDidClose(vsMenu)
+            guard mgmtAssert(NSPasteboard.general.string(forType: .string) == "莫教枝上啼", "vertical sentence copy pasteboard mismatch") else { return 1 }
+        }
+
         // Whole-body vertical selection excludes title/meta/seal/punctuation.
         vv.testingSelectCharacters(from: 0, to: (expectedVerticalBody as NSString).length)
         guard mgmtAssert(vv.selectedText == expectedVerticalBody, "vertical whole body mismatch: \(vv.selectedText.debugDescription)") else { return 1 }
@@ -4099,7 +4641,7 @@ private func runDesktopSelectionTests(root: URL, settings: AppSettings) -> Int32
         // Restore request handler and close window.
         window.close()
         LibraryStore.libraryDirectoryOverride = root
-        print("DESKTOP-SELECTION-TEST PASS horizontal=cross-line/reverse/blank/menu/copy/extract+reload/duplicate long=bilingual/scroll/softwrap/emoji vertical=rtl-cross-column/reverse/menu/copy/extract revisit=copy-lookup-only clear=poem-change/resign-active rotation=restore pause=preserved")
+        print("DESKTOP-SELECTION-TEST PASS horizontal=cross-line/reverse/blank/menu/copy/extract+reload/duplicate long=bilingual/scroll/softwrap/emoji vertical=rtl-cross-column/reverse/menu/copy/extract gestures=double-word(黄莺/morning/清晨/>4字)/triple-sentence/same-line-punctuation/softwrap/two-line-drag/reverse/retract/composed-fallback vertical-gestures=word/column/cross-column-drag/reverse/retract visit=copy-lookup-only clear=poem-change/resign-active rotation=restore pause=preserved")
         return nil
     } catch {
         return mgmtFail("desktop-selection test error: \(error.localizedDescription)")

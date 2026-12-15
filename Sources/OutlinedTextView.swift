@@ -140,6 +140,10 @@ final class OutlinedTextView: NSView, NSMenuDelegate {
     private var isDraggingSelection = false
     private var selectionInteractionActive = false
     private var selectionMenuTracking = false
+    private enum SelectionDragMode { case character, word, sentence }
+    private var selectionDragMode: SelectionDragMode = .character
+    private var selectionUnitAnchor: NSRange?
+    private var selectionDragUnits: [NSRange] = []
 
     var selectedRange: NSRange {
         let length = fillStorage.length
@@ -161,8 +165,15 @@ final class OutlinedTextView: NSView, NSMenuDelegate {
         selectionAnchor = 0
         selectionCurrent = 0
         isDraggingSelection = false
+        resetSelectionDragState()
         if changed { needsDisplay = true }
         endSelectionInteractionIfNeeded()
+    }
+
+    private func resetSelectionDragState() {
+        selectionDragMode = .character
+        selectionUnitAnchor = nil
+        selectionDragUnits = []
     }
 
     private func beginSelectionInteraction() {
@@ -244,6 +255,44 @@ final class OutlinedTextView: NSView, NSMenuDelegate {
         return snappedBoundary(candidate, in: nsString, preferAfter: fraction > 0.5)
     }
 
+    /// Character index (composed-cluster start) of the glyph under `point`.
+    /// Used by native double/triple-click word and sentence selection so the
+    /// clicked glyph itself is resolved (not the insertion boundary used by
+    /// character drags).
+    private func selectionCharacterIndex(at point: NSPoint, requireGlyphHit: Bool) -> Int? {
+        guard fillStorage.length > 0 else { return nil }
+        fillLayout.ensureLayout(for: fillContainer)
+        let glyphCount = fillLayout.numberOfGlyphs
+        guard glyphCount > 0 else { return nil }
+        var fraction: CGFloat = 0
+        let glyphIndex = fillLayout.glyphIndex(for: point, in: fillContainer, fractionOfDistanceThroughGlyph: &fraction)
+        let clamped = max(0, min(glyphIndex, glyphCount - 1))
+        if requireGlyphHit {
+            var hit = false
+            for gi in Set([clamped, max(0, clamped - 1), min(glyphCount - 1, clamped + 1)]) {
+                let box = fillLayout.boundingRect(forGlyphRange: NSRange(location: gi, length: 1), in: fillContainer)
+                if !box.isEmpty && box.insetBy(dx: -3, dy: -3).contains(point) {
+                    hit = true
+                    break
+                }
+            }
+            if !hit {
+                let lineRect = fillLayout.lineFragmentUsedRect(forGlyphAt: clamped, effectiveRange: nil)
+                let tolerance = lineRect.insetBy(dx: -3, dy: -3)
+                if tolerance.contains(point) && point.x >= lineRect.minX - 3 && point.x <= lineRect.maxX + 3 {
+                    hit = true
+                }
+            }
+            if !hit { return nil }
+        }
+        let charRange = fillLayout.characterRange(forGlyphRange: NSRange(location: clamped, length: 1), actualGlyphRange: nil)
+        guard charRange.length > 0 else { return nil }
+        let nsString = fillStorage.string as NSString
+        guard nsString.length > 0 else { return nil }
+        let start = max(0, min(charRange.location, nsString.length - 1))
+        return nsString.rangeOfComposedCharacterSequence(at: start).location
+    }
+
     private func selectionBaselinePoint() -> NSPoint {
         guard let first = selectionRects(for: selectedRange).first else { return .zero }
         return NSPoint(x: first.minX + 2, y: first.minY + first.height * 0.8)
@@ -309,8 +358,57 @@ final class OutlinedTextView: NSView, NSMenuDelegate {
             return
         }
         let point = convert(event.locationInWindow, from: nil)
+        let clickCount = max(1, event.clickCount)
+        if clickCount >= 2, let charIndex = selectionCharacterIndex(at: point, requireGlyphHit: true) {
+            let nsString = fillStorage.string as NSString
+            if clickCount == 2 {
+                // Double-click: native word selection (Chinese natural
+                // segmentation, whole English words, composed-character safe;
+                // fallback to a single composed character).
+                let units = PoementTextUnits.wordUnits(in: nsString)
+                if let unit = PoementTextUnits.unit(containing: charIndex, in: units) {
+                    selectionDragMode = .word
+                    selectionDragUnits = units
+                    selectionUnitAnchor = unit
+                    selectionAnchor = unit.location
+                    selectionCurrent = NSMaxRange(unit)
+                } else {
+                    let fallback = nsString.rangeOfComposedCharacterSequence(at: charIndex)
+                    selectionDragMode = .word
+                    selectionDragUnits = [fallback]
+                    selectionUnitAnchor = fallback
+                    selectionAnchor = fallback.location
+                    selectionCurrent = NSMaxRange(fallback)
+                }
+                isDraggingSelection = true
+                beginSelectionInteraction()
+                needsDisplay = true
+                return
+            } else {
+                // Triple-click (and higher native click counts): select the
+                // semantic poetic sentence; holding the third click and
+                // dragging expands/retracts sentence by sentence.
+                let units = PoementTextUnits.sentenceUnits(in: nsString)
+                if let unit = PoementTextUnits.unit(containing: charIndex, in: units) {
+                    selectionDragMode = .sentence
+                    selectionDragUnits = units
+                    selectionUnitAnchor = unit
+                    selectionAnchor = unit.location
+                    selectionCurrent = NSMaxRange(unit)
+                    isDraggingSelection = true
+                    beginSelectionInteraction()
+                    needsDisplay = true
+                    return
+                }
+                // No sentence on this glyph (blank line / empty content).
+                if hasSelection { clearSelection() }
+                resetSelectionDragState()
+                return
+            }
+        }
         guard let index = selectionHitIndex(at: point, requireGlyphHit: true) else {
             if hasSelection { clearSelection() }
+            resetSelectionDragState()
             if let window, window.isMovableByWindowBackground {
                 window.performDrag(with: event)
             } else {
@@ -318,6 +416,7 @@ final class OutlinedTextView: NSView, NSMenuDelegate {
             }
             return
         }
+        resetSelectionDragState()
         selectionAnchor = index
         selectionCurrent = index
         isDraggingSelection = true
@@ -332,15 +431,38 @@ final class OutlinedTextView: NSView, NSMenuDelegate {
         }
         _ = autoscroll(with: event)
         let point = convert(event.locationInWindow, from: nil)
-        if let index = selectionHitIndex(at: point, requireGlyphHit: false), index != selectionCurrent {
-            selectionCurrent = index
-            needsDisplay = true
+        switch selectionDragMode {
+        case .character:
+            if let index = selectionHitIndex(at: point, requireGlyphHit: false), index != selectionCurrent {
+                selectionCurrent = index
+                needsDisplay = true
+            }
+        case .word, .sentence:
+            guard let anchor = selectionUnitAnchor, !selectionDragUnits.isEmpty, fillStorage.length > 0 else { return }
+            let length = fillStorage.length
+            let targetIndex: Int
+            if let ci = selectionCharacterIndex(at: point, requireGlyphHit: false) {
+                targetIndex = ci
+            } else if let boundary = selectionHitIndex(at: point, requireGlyphHit: false) {
+                targetIndex = max(0, min(boundary >= length ? length - 1 : boundary, length - 1))
+            } else {
+                return
+            }
+            guard let target = PoementTextUnits.nearestUnit(to: targetIndex, in: selectionDragUnits) else { return }
+            let start = min(anchor.location, target.location)
+            let end = max(NSMaxRange(anchor), NSMaxRange(target))
+            if selectionAnchor != start || selectionCurrent != end {
+                selectionAnchor = start
+                selectionCurrent = end
+                needsDisplay = true
+            }
         }
     }
 
     override func mouseUp(with event: NSEvent) {
         if isDraggingSelection {
             isDraggingSelection = false
+            resetSelectionDragState()
             endSelectionInteractionIfNeeded()
             needsDisplay = true
         } else {
@@ -443,6 +565,7 @@ final class OutlinedTextView: NSView, NSMenuDelegate {
             selectionAnchor = 0
             selectionCurrent = 0
             isDraggingSelection = false
+            resetSelectionDragState()
             if hadSelection { endSelectionInteractionIfNeeded() }
         }
 
@@ -764,6 +887,7 @@ enum PoemAttributedBuilder {
         let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         let para = NSMutableParagraphStyle()
         para.lineSpacing = 0
+        para.lineBreakMode = .byTruncatingTail
         let out = NSMutableAttributedString(string: localized("片刻 · 诗"), attributes: [
             .font: font,
             .foregroundColor: palette.secondary,

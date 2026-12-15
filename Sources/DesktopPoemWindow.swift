@@ -76,6 +76,8 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     private let nextButton = NSButton()
     private let favButton = NSButton()
     private let copyButton = NSButton()
+    private let pinCapsule = NSVisualEffectView()
+    private let pinButton = NSButton()
     private let toastLabel = PassthroughToastLabel(labelWithString: "")
     private var toastWork: DispatchWorkItem?
     private var hoverTrackingArea: NSTrackingArea?
@@ -91,6 +93,10 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     var onHoverChanged: ((Bool) -> Void)?
     var onUserScrolled: (() -> Void)?
     var contextMenuProvider: ((NormalizedPoem?) -> NSMenu?)?
+    /// Pin state is owned by RotationEngine; these callbacks read/toggle it so
+    /// the card never keeps a second source of truth.
+    var pinStateProvider: (() -> Bool)?
+    var onTogglePin: (() -> Void)?
 
     private var currentSettings: AppSettings = AppSettings()
     private var currentPoemKey: String?
@@ -101,6 +107,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     private var currentPinNote: String? = nil
 
     private var isUnlocked: Bool = false
+    private var isHoveringCard: Bool = false
     private var isProgrammaticScroll: Bool = false
     private var dragSaveWork: DispatchWorkItem?
     private var pendingOffsets: (Double, Double)?
@@ -226,6 +233,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         contentStack.addSubview(verticalView)
 
         setupHoverCapsule()
+        setupPinControl()
 
         // In-place text selection on the poem body only (title, seal,
         // decoration, metadata and source attribution stay non-selectable).
@@ -359,6 +367,111 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         rootContainer.addSubview(hoverCapsule)
     }
 
+    private func setupPinControl() {
+        // Compact pinned paperclip: subtle always-visible corner control for
+        // an active pin, using the same forced-dark HUD contrast as hover tools.
+        pinCapsule.appearance = NSAppearance(named: .darkAqua)
+        pinCapsule.material = .hudWindow
+        pinCapsule.blendingMode = .withinWindow
+        pinCapsule.state = .active
+        pinCapsule.wantsLayer = true
+        pinCapsule.layer?.cornerRadius = 11
+        pinCapsule.layer?.cornerCurve = .continuous
+        pinCapsule.layer?.masksToBounds = true
+        pinCapsule.layer?.borderWidth = 0.5
+        pinCapsule.layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
+        pinCapsule.alphaValue = 0
+        pinCapsule.isHidden = true
+
+        pinButton.bezelStyle = .regularSquare
+        pinButton.isBordered = false
+        pinButton.imagePosition = .imageOnly
+        pinButton.image = PoementVisuals.symbol(["paperclip"], accessibilityDescription: localized("固定当前诗（直到手动解除）"), pointSize: 12, weight: .medium)
+        pinButton.contentTintColor = NSColor.white.withAlphaComponent(0.92)
+        pinButton.toolTip = localized("固定当前诗（直到手动解除）")
+        pinButton.setAccessibilityLabel(localized("固定当前诗（直到手动解除）"))
+        pinButton.target = self
+        pinButton.action = #selector(handlePin)
+        pinButton.isHidden = true
+        pinCapsule.addSubview(pinButton)
+        rootContainer.addSubview(pinCapsule)
+    }
+
+    @objc private func handlePin() {
+        guard canPinDisplayedPoem, let onTogglePin else { return }
+        onTogglePin()
+        layoutHoverTools(animated: false)
+    }
+
+    private var canPinDisplayedPoem: Bool {
+        guard let poem = currentPoem, !poem.isExcerptDisplay else { return false }
+        return true
+    }
+
+    private var isDisplayedPoemPinned: Bool {
+        guard canPinDisplayedPoem, let provider = pinStateProvider else { return false }
+        return provider()
+    }
+
+    /// Lays out the top-right hover tools and the always-visible compact pin.
+    /// The compact pin sits entirely inside the top padding band so it never
+    /// covers body glyphs, title, seal, favorite, or a text selection and never
+    /// changes the card frame.
+    private func layoutHoverTools(animated: Bool = false) {
+        let bounds = rootContainer.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let isSystemDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let activeTheme = currentSettings.resolvedTheme(isSystemDark: isSystemDark)
+        let padding: CGFloat = (activeTheme == .transparent) ? 16 : 24
+        let rightMargin = max(10, padding - 4)
+        let hoverCapsuleSize = hoverCapsule.bounds.size.width > 0 ? hoverCapsule.bounds.size : NSSize(width: 114, height: 28)
+        let capsuleY = bounds.height - padding - 24
+        let eligible = canPinDisplayedPoem && pinStateProvider != nil
+        let pinned = eligible && isDisplayedPoemPinned
+        let showFullHover = currentSettings.showHoverControls && !isUnlocked && isHoveringCard
+        let pinSize: CGFloat = padding >= 22 ? 22 : max(14, padding - 2)
+        let pinX = bounds.width - rightMargin - pinSize
+        let pinY = bounds.height - padding + (padding - pinSize) * 0.5
+        let showPin = eligible && (pinned || showFullHover)
+
+        pinCapsule.frame = NSRect(x: pinX, y: pinY, width: pinSize, height: pinSize)
+        pinCapsule.layer?.cornerRadius = pinSize * 0.5
+        pinButton.frame = NSRect(x: 0, y: 0, width: pinSize, height: pinSize)
+        pinCapsule.isHidden = !showPin
+        pinButton.isHidden = !showPin
+        let pinAlpha: CGFloat = (pinned && !showFullHover) ? 0.72 : 1.0
+        if !showPin {
+            pinCapsule.alphaValue = 0
+        } else if !animated {
+            pinCapsule.alphaValue = pinAlpha
+        }
+        pinButton.contentTintColor = NSColor.white.withAlphaComponent(pinned && !showFullHover ? 0.82 : 0.92)
+        let pinTip = pinned ? localized("解除固定") : localized("固定当前诗（直到手动解除）")
+        pinButton.toolTip = pinTip
+        pinButton.setAccessibilityLabel(pinTip)
+
+        let hoverRightEdge = showPin ? (pinX - 6) : (bounds.width - rightMargin)
+        hoverCapsule.frame = NSRect(
+            x: hoverRightEdge - hoverCapsuleSize.width,
+            y: capsuleY,
+            width: hoverCapsuleSize.width,
+            height: 28
+        )
+        let otherButtons: [NSButton] = [prevButton, nextButton, favButton, copyButton]
+        for button in otherButtons { button.isHidden = !showFullHover }
+        hoverCapsule.isHidden = !showFullHover
+        let hoverAlpha: CGFloat = showFullHover ? 1.0 : 0.0
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                hoverCapsule.animator().alphaValue = hoverAlpha
+                if showPin { pinCapsule.animator().alphaValue = pinAlpha }
+            }
+        } else {
+            hoverCapsule.alphaValue = hoverAlpha
+        }
+    }
+
     @objc private func handlePrev() { onPrevious?() }
     @objc private func handleNext() { onNext?() }
     @objc private func handleFav() {
@@ -398,7 +511,6 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
         if unlocked {
             dragLabel.sizeToFit()
             dragLabel.frame = NSRect(x: 12, y: rootContainer.bounds.height - 22, width: dragLabel.bounds.width + 8, height: 16)
-            hoverCapsule.alphaValue = 0
         } else {
             dragSaveWork?.cancel()
             dragSaveWork = nil
@@ -407,6 +519,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
                 onOffsetsSettled?(r, t)
             }
         }
+        layoutHoverTools(animated: false)
     }
 
     func repositionForScreenChange() {
@@ -442,8 +555,15 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
     var testingScrollContainerFrame: NSRect { scrollContainer.frame }
     var testingEyebrowView: OutlinedTextView { eyebrowView }
     func testingShowHoverCapsule(_ visible: Bool) {
-        hoverCapsule.alphaValue = visible ? 1.0 : 0.0
+        isHoveringCard = visible
+        layoutHoverTools(animated: false)
     }
+    var testingPinCapsule: NSVisualEffectView { pinCapsule }
+    var testingPinButton: NSButton { pinButton }
+    var testingPinCapsuleFrame: NSRect { pinCapsule.frame }
+    var testingPinButtonHidden: Bool { pinCapsule.isHidden || pinButton.isHidden }
+    var testingHoverCapsuleFrame: NSRect { hoverCapsule.frame }
+    var testingHoverButtons: [NSButton] { [prevButton, nextButton, favButton, copyButton] }
 
     var isExpandButtonVisible: Bool {
         !expandButton.isHidden
@@ -645,9 +765,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
                     contentStack.alphaValue = 1.0
                 }
                 updateExcerptControls(isExcerpt: isExcerptDisplay)
-                if !settings.showHoverControls {
-                    hoverCapsule.alphaValue = 0
-                }
+                layoutHoverTools(animated: false)
                 return
             }
         }
@@ -976,9 +1094,7 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
         updateExcerptControls(isExcerpt: isExcerptDisplay)
         layoutToast()
-        if !settings.showHoverControls {
-            hoverCapsule.alphaValue = 0
-        }
+        layoutHoverTools(animated: false)
     }
 
     /// Left clicks anywhere outside the poem body clear the old selection
@@ -1049,19 +1165,14 @@ final class DesktopPoemWindow: NSWindow, NSWindowDelegate {
 
     override func mouseEntered(with event: NSEvent) {
         onHoverChanged?(true)
-        guard currentSettings.showHoverControls, !isUnlocked else { return }
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            hoverCapsule.animator().alphaValue = 1.0
-        }
+        isHoveringCard = true
+        layoutHoverTools(animated: true)
     }
 
     override func mouseExited(with event: NSEvent) {
         onHoverChanged?(false)
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            hoverCapsule.animator().alphaValue = 0.0
-        }
+        isHoveringCard = false
+        layoutHoverTools(animated: true)
     }
 
     func windowDidMove(_ notification: Notification) {

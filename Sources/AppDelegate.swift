@@ -91,6 +91,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.onNext = { [weak self] in self?.engine.next(isManual: true) }
         window.onToggleFavorite = { [weak self] in _ = self?.engine.toggleFavoriteCurrent() }
         window.onCopy = { [weak self] in self?.copyCurrentPoem() }
+        window.pinStateProvider = { [weak self] in
+            guard let self else { return false }
+            return self.engine.currentExcerpt == nil && self.engine.isPinnedActive
+        }
+        window.onTogglePin = { [weak self] in
+            guard let self else { return }
+            if self.engine.isPinnedActive {
+                self.engine.clearPin(save: true)
+                self.engine.onPoemChanged?(self.engine.currentPoem, self.engine.warnings, false)
+            } else {
+                guard self.engine.currentExcerpt == nil, self.engine.currentPoem != nil else { return }
+                self.engine.pinCurrentPoem(.untilManual)
+            }
+        }
         window.onExtractExcerpt = { [weak self] poem, text, type in
             guard let self else { return .failure(ExcerptStoreError.invalidSource) }
             return self.engine.addExcerpt(

@@ -69,7 +69,8 @@ private let testModeFlags: Set<String> = [
     "--legacy-recycle-probe", "--settings-write-test", "--settings-read-test", "--lookup-test",
     "--self-test", "--benchmark", "--smoke-test", "--capture-screenshots",
     "--capture-vertical-metrics", "--capture-excerpt-screenshots", "--capture-management-screenshots",
-    "--capture-showcase", "--reader-render-test", "--desktop-selection-live"
+    "--capture-showcase", "--reader-render-test", "--desktop-selection-live",
+    "--desktop-pin-live"
 ]
 let invokedTestMode = CommandLine.arguments.contains { testModeFlags.contains($0) }
 if invokedTestMode {
@@ -163,6 +164,9 @@ if CommandLine.arguments.contains("--self-test") {
 } else if let capIdx = CommandLine.arguments.firstIndex(of: "--desktop-selection-live"),
           capIdx + 1 < CommandLine.arguments.count {
     exit(runDesktopSelectionLive(outputDir: CommandLine.arguments[capIdx + 1]))
+} else if let capIdx = CommandLine.arguments.firstIndex(of: "--desktop-pin-live"),
+          capIdx + 1 < CommandLine.arguments.count {
+    exit(runDesktopPinLive(outputDir: CommandLine.arguments[capIdx + 1]))
 } else if CommandLine.arguments.contains("--check-update") {
     exit(runUpdateCheck())
 } else {

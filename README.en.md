@@ -73,12 +73,21 @@ Off by default. When explicitly enabled, previously saved lines occasionally ret
 ### Select, Look Up, and Extract Directly on the Desktop Card
 
 - **Direct drag selection, no key or mode**: drag the mouse over the desktop poem body; works whether the card position is locked or unlocked.
+- **Double-click a word, triple-click a sentence**: double-click selects a natural word — Chinese uses system tokenization with common-word merging (no fixed character cap), English selects the whole word, and unsegmentable text falls back to a single character without splitting composed characters. Triple-click selects a whole poetic sentence; holding the third click and dragging expands sentence by sentence forward or backward and retracts. Sentences follow poetic lines and punctuation, not screen soft wraps; vertical columns read right to left and top to bottom, cross-column selections keep line breaks, bilingual text separates original and translation, and blank lines are skipped.
 - **Unlocked drag boundaries**: when unlocked, dragging the body only selects text and never moves the card; dragging blank/background space moves and remembers the position.
 - **Selection context menu**: right-clicking a selection keeps it and offers **Extract Selection**, **Copy**, and **Look Up**; Look Up uses the native macOS dictionary with no network lookup or new dependency.
 - **Blank / no selection**: right-clicking without a selection or on blank space still shows the original desktop card menu.
-- **What you see is what you select**: horizontal text, right-to-left vertical columns, bilingual parallel text, cross-line/cross-column and reverse drags, scrolled long poems, and composed characters are supported. Only visible body text is included — never title, seal, decorations, or soft wraps — while meaningful line breaks are preserved.
+- **What you see is what you select**: horizontal text, right-to-left vertical columns, bilingual parallel text, cross-line/cross-column and reverse drags, scrolled long poems, and composed characters are supported. Only visible body text is included — never title, seal, decorations, or soft wraps — while meaningful line breaks and punctuation are preserved.
 - **Revisit excerpt cards**: old excerpt cards only offer **Copy** and **Look Up**; they are never treated as the underlying poem for another extraction.
 - **Stable interaction**: rotation is paused while dragging a selection or while its menu is open, then returns to its previous paused/rotating state. Changing poems or losing focus clears the old selection; selections never cross poems. No persistent buttons or new settings.
+
+### Pin the Current Poem with the Desktop Paperclip
+
+- **Revealed on hover, pinned on click**: hovering the desktop poem card reveals a native paperclip in the top-right tool area; clicking it pins the current poem until manually unpinned. It reuses the existing **Pin Current Poem** state, stays in sync with menu-bar timed/today pins and expiry, and adds no settings.
+- **Quietly always visible while pinned**: when pinned, the paperclip remains subtly visible in the top-right corner and can be clicked directly to unpin; the previous, next, favorite, and copy buttons still appear only on hover. It works whether the card position is locked or unlocked.
+- **No reading disruption**: the paperclip stays inside the card’s top padding, moves no body text, never covers the title, seal, favorite button, or selected text, and does not change the card size.
+- **Unpin and rotation**: clicking the paperclip again, manually moving to the next poem, or timed/today pin expiry clears the pin and restores the normal rotation interval; if rotation was already paused by the setting, it stays paused. Existing hover, scroll, and selection pause semantics are unchanged.
+- **Eligible states**: revisit excerpt cards, empty/no-poem states, and recovery hints do not show the paperclip, so the underlying poem cannot be pinned by mistake.
 
 ### Library & Languages
 
@@ -95,7 +104,7 @@ Off by default. When explicitly enabled, previously saved lines occasionally ret
 
 - Persistent 300-poem deduplication, last-5-author deduplication, and 100-step history; authors weighted by the square root of eligible poem count; equal mix, recommended mix, or custom category weights.
 - Offline seasonal selection using the 24 solar terms and seven day/night periods, with no location or network dependency.
-- Long-poem desktop excerpt and full reader (with native Look Up and Extract Selection), direct scrolling, temporary pin, hover/scroll pause, and hover quick controls.
+- Long-poem desktop excerpt and full reader (with native Look Up and Extract Selection), direct scrolling, temporary pin (menu bar or desktop paperclip), hover/scroll pause, and hover quick controls.
 
 ### Library Management
 
@@ -128,6 +137,7 @@ Off by default. When explicitly enabled, previously saved lines occasionally ret
 
 - [Install & Update (bilingual)](docs/INSTALL.md)
 - [v1.7.1 Release Notes](docs/RELEASE-NOTES-1.7.1.md) · [v1.7.0 Release Notes](docs/RELEASE-NOTES-1.7.0.md) · [v1.6.1 history](docs/RELEASE-NOTES-1.6.1.md)
+- [How Poement began (中文)](docs/STORY.md) · [Contributors and AI collaboration](docs/CONTRIBUTORS.md)
 - [Development, build, tests, and repository layout](docs/DEVELOPMENT.md)
 - [Library corrections](docs/LIBRARY-CORRECTIONS-1.6.1.md) · [Vertical layout notes](docs/VERTICAL-LAYOUT-1.6.1.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.txt) · [MIT License](LICENSE)

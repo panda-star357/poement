@@ -170,6 +170,7 @@ final class RotationEngine {
     convenience init(settings: AppSettings, libraryDir: URL = LibraryStore.resolveLibraryDirectory(), persistChanges: Bool) {
         self.init(settings: settings, libraryDir: libraryDir, writesState: persistChanges)
     }
+    var readingStateForTesting: ReadingState { readingState }
     #endif
 
     deinit {

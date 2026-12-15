@@ -325,6 +325,10 @@ final class VerticalPoemView: NSView, NSMenuDelegate {
     private var isDraggingSelection = false
     private var selectionInteractionActive = false
     private var selectionMenuTracking = false
+    private enum SelectionDragMode { case character, word, sentence }
+    private var selectionDragMode: SelectionDragMode = .character
+    private var selectionUnitAnchor: NSRange?
+    private var selectionDragUnits: [NSRange] = []
 
     var selectedRange: NSRange {
         let length = ((currentLayout?.bodyText ?? "") as NSString).length
@@ -346,8 +350,15 @@ final class VerticalPoemView: NSView, NSMenuDelegate {
         selectionAnchor = 0
         selectionCurrent = 0
         isDraggingSelection = false
+        resetSelectionDragState()
         if changed { needsDisplay = true }
         endSelectionInteractionIfNeeded()
+    }
+
+    private func resetSelectionDragState() {
+        selectionDragMode = .character
+        selectionUnitAnchor = nil
+        selectionDragUnits = []
     }
 
     private func beginSelectionInteraction() {
@@ -370,6 +381,29 @@ final class VerticalPoemView: NSView, NSMenuDelegate {
             let boxEnd = box.charIndex + box.charLength
             return box.charIndex < end && boxEnd > range.location ? box.rect : nil
         }
+    }
+
+    /// Composed-cluster start index of the visible body glyph under `point`.
+    private func selectionCharacterIndex(at point: NSPoint, requireGlyphHit: Bool) -> Int? {
+        guard let layout = currentLayout, !layout.bodyGlyphBoxes.isEmpty else { return nil }
+        let boxes = layout.bodyGlyphBoxes
+        if requireGlyphHit {
+            guard boxes.contains(where: { $0.rect.insetBy(dx: -3, dy: -3).contains(point) }) else { return nil }
+        }
+        var best: VerticalPoemLayout.GlyphBox?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for box in boxes {
+            let dx = max(max(box.rect.minX - point.x, 0), point.x - box.rect.maxX)
+            let dy = max(max(box.rect.minY - point.y, 0), point.y - box.rect.maxY)
+            let distance = dx * dx + dy * dy
+            let exact = box.rect.insetBy(dx: -3, dy: -3).contains(point)
+            let score = exact ? distance - 1_000_000 : distance
+            if score < bestDistance {
+                bestDistance = score
+                best = box
+            }
+        }
+        return best?.charIndex
     }
 
     private func selectionBaselinePoint() -> NSPoint {
@@ -469,8 +503,51 @@ final class VerticalPoemView: NSView, NSMenuDelegate {
             return
         }
         let point = convert(event.locationInWindow, from: nil)
+        let clickCount = max(1, event.clickCount)
+        if clickCount >= 2, let charIndex = selectionCharacterIndex(at: point, requireGlyphHit: true) {
+            guard let layout = currentLayout else { return }
+            let nsString = layout.bodyText as NSString
+            if clickCount == 2 {
+                let units = PoementTextUnits.wordUnits(in: nsString)
+                if let unit = PoementTextUnits.unit(containing: charIndex, in: units) {
+                    selectionDragMode = .word
+                    selectionDragUnits = units
+                    selectionUnitAnchor = unit
+                    selectionAnchor = unit.location
+                    selectionCurrent = NSMaxRange(unit)
+                } else {
+                    let fallback = nsString.rangeOfComposedCharacterSequence(at: charIndex)
+                    selectionDragMode = .word
+                    selectionDragUnits = [fallback]
+                    selectionUnitAnchor = fallback
+                    selectionAnchor = fallback.location
+                    selectionCurrent = NSMaxRange(fallback)
+                }
+                isDraggingSelection = true
+                beginSelectionInteraction()
+                needsDisplay = true
+                return
+            } else {
+                let units = PoementTextUnits.sentenceUnits(in: nsString)
+                if let unit = PoementTextUnits.unit(containing: charIndex, in: units) {
+                    selectionDragMode = .sentence
+                    selectionDragUnits = units
+                    selectionUnitAnchor = unit
+                    selectionAnchor = unit.location
+                    selectionCurrent = NSMaxRange(unit)
+                    isDraggingSelection = true
+                    beginSelectionInteraction()
+                    needsDisplay = true
+                    return
+                }
+                if hasSelection { clearSelection() }
+                resetSelectionDragState()
+                return
+            }
+        }
         guard let index = selectionHitIndex(at: point, requireGlyphHit: true) else {
             if hasSelection { clearSelection() }
+            resetSelectionDragState()
             if let window, window.isMovableByWindowBackground {
                 window.performDrag(with: event)
             } else {
@@ -478,6 +555,7 @@ final class VerticalPoemView: NSView, NSMenuDelegate {
             }
             return
         }
+        resetSelectionDragState()
         selectionAnchor = index
         selectionCurrent = index
         isDraggingSelection = true
@@ -492,15 +570,40 @@ final class VerticalPoemView: NSView, NSMenuDelegate {
         }
         _ = autoscroll(with: event)
         let point = convert(event.locationInWindow, from: nil)
-        if let index = selectionHitIndex(at: point, requireGlyphHit: false), index != selectionCurrent {
-            selectionCurrent = index
-            needsDisplay = true
+        switch selectionDragMode {
+        case .character:
+            if let index = selectionHitIndex(at: point, requireGlyphHit: false), index != selectionCurrent {
+                selectionCurrent = index
+                needsDisplay = true
+            }
+        case .word, .sentence:
+            guard let anchor = selectionUnitAnchor, !selectionDragUnits.isEmpty,
+                  let layout = currentLayout else { return }
+            let length = ((layout.bodyText) as NSString).length
+            guard length > 0 else { return }
+            let targetIndex: Int
+            if let ci = selectionCharacterIndex(at: point, requireGlyphHit: false) {
+                targetIndex = ci
+            } else if let boundary = selectionHitIndex(at: point, requireGlyphHit: false) {
+                targetIndex = max(0, min(boundary >= length ? length - 1 : boundary, length - 1))
+            } else {
+                return
+            }
+            guard let target = PoementTextUnits.nearestUnit(to: targetIndex, in: selectionDragUnits) else { return }
+            let start = min(anchor.location, target.location)
+            let end = max(NSMaxRange(anchor), NSMaxRange(target))
+            if selectionAnchor != start || selectionCurrent != end {
+                selectionAnchor = start
+                selectionCurrent = end
+                needsDisplay = true
+            }
         }
     }
 
     override func mouseUp(with event: NSEvent) {
         if isDraggingSelection {
             isDraggingSelection = false
+            resetSelectionDragState()
             endSelectionInteractionIfNeeded()
             needsDisplay = true
         } else {
@@ -569,6 +672,7 @@ final class VerticalPoemView: NSView, NSMenuDelegate {
             selectionAnchor = 0
             selectionCurrent = 0
             isDraggingSelection = false
+            resetSelectionDragState()
             if hadSelection { endSelectionInteractionIfNeeded() }
         }
         invalidateIntrinsicContentSize()

@@ -40,8 +40,11 @@
 # 正式包隔离副本的真实阅读窗/浏览器黑盒验证（Accessibility + OS 事件 + 窗口裁切 OCR）
 ./scripts/test-release-reader-ui.sh
 
-# 桌面原地选句真实坐标拖选/右键菜单/复制/查询/摘录证据（需要未锁屏会话与辅助功能）
+# 桌面原地选句真实坐标拖选/右键菜单/复制/查询/摘录/多击手势证据（需要未锁屏会话与辅助功能）
 ./scripts/test-desktop-selection-foreground.sh
+
+# 桌面回形针固定真实坐标点击/解除/重启/到期/暂停语义证据（需要未锁屏会话与辅助功能）
+./scripts/test-desktop-pin.sh
 
 # 重新生成八组公开展示图（隔离测试构建同一产品视图 + 挂载最终 DMG 的真实 Finder 窗口）
 ./scripts/capture-showcase.sh
@@ -55,7 +58,7 @@
 - `scripts/test-default-startup.sh`：不使用 `--library-dir` 的默认启动路径（注入临时 app-support/legacy 根）。
 - `scripts/test-excerpt.sh`：私人诗摘、原样快照、改文/删诗、移除撤销、偶遇旧摘边界。
 - `scripts/test-rc2.sh`：RC2 回归（设置持久化、并发升级、隐私扫描、诗摘；并调用 excerpt 与 upgrade 矩阵各一次）。
-- `scripts/test-management.sh`：管理、回收站、批量/撤销、右键菜单、确认框、界面语言、1.7.1 UI 与桌面原地选句自动回归（`DESKTOP-SELECTION-TEST`）。
+- `scripts/test-management.sh`：管理、回收站、批量/撤销、右键菜单、确认框、界面语言、1.7.1 UI 与桌面原地选句/多击手势/回形针固定自动回归（`DESKTOP-SELECTION-TEST`、`PIN-CONTROL-TEST`）。
 - `scripts/test-interface-language.sh` / `scripts/test-interface-language-appdomain.sh`：应用内语言、跨进程重启、随机 Bundle ID 真实应用域。
 - `scripts/test-lookup.sh`：两个阅读窗口的原生「查询」与系统词典面板（需要本地 GUI 与词典）。
 - `scripts/test-ui-acceptance.sh`：真实菜单/确认框交互（Esc/Return/取消、策略菜单、偶遇旧摘重启）。
@@ -63,10 +66,11 @@
 - `scripts/test-privacy-scan.sh` / `scripts/test-artifact-privacy-bad-samples.sh` / `scripts/verify-artifacts-privacy.sh`：隐私扫描与发行包解包检查。
 - `scripts/test-reader-ui.sh`：深/浅色 × 多主题 × 楷/宋 20/22 × 短诗《春怨》/双语长诗《采花》× 滚动条自动/始终显示，真实窗口正文裁切截图 + Vision OCR；含诗库浏览器正文裁切与 OCR、重复打开、滚动复位与缩放；可用 `POEMENT_APP` 指向 `vtool -set-build-version macos 14.0 15.5` 标记的测试副本模拟 CI 的 SDK 15.5 链接运行时。
 - `scripts/test-release-reader-ui.sh`（配合 `scripts/release-reader-driver.swift`）：把最终 `build/Poement.app` 复制为随机 Bundle ID 的临时签名副本，用临时官方诗库作为 `--library-dir`，通过系统级右键/点击、Accessibility 元数据与窗口裁切 + OCR 黑盒验证正式版全文阅读与诗库浏览：深/浅短诗、深/浅长诗、Always 滚动条、浏览器浅/深共 7 个用例；全文用例覆盖缩放与关闭重开，不依赖测试构建或测试开关。
-- `scripts/test-desktop-selection-foreground.sh`（场景实现位于 `Tests/DesktopSelectionLiveTests.swift`，仅测试构建）：解锁会话内以系统级 CGEvent 坐标拖选/右键/键盘与 Accessibility 驱动随机 Bundle ID 副本的真实桌面窗口，覆盖横排深浅、解锁移动、长诗滚动、竖排深浅共 6 个场景，捕获高亮、选区菜单、原卡片菜单、原生词典浮层并 OCR。
+- `scripts/test-desktop-selection-foreground.sh`（场景实现位于 `Tests/DesktopSelectionLiveTests.swift`，仅测试构建）：解锁会话内以系统级 CGEvent 坐标/点击计数/拖选/右键/键盘与 Accessibility 驱动随机 Bundle ID 副本的真实桌面窗口，覆盖横排深浅、解锁移动、长诗滚动、竖排深浅，以及《春怨》横竖双击选词/三击整句/第三下拖动扩选与回缩/跨列/复制，和《采花》英文整词、中文词、含逗号整句、两行拖动、软折行整句、复制、查询、摘录重读共 9 个场景，捕获高亮、选区菜单、原卡片菜单、原生词典浮层并 OCR。
+- `scripts/test-desktop-pin.sh`（场景实现位于 `Tests/DesktopSelectionLiveTests.swift` 的 `--desktop-pin-live`，仅测试构建）：以系统级鼠标坐标悬停并点击随机 Bundle ID 副本的诗卡回形针，覆盖横排深浅、竖排深浅、横竖极简、原已暂停保持、今日固定、限时到期自动解除、跨进程重启保持，并在固定状态做真实双击选词与锁定位空白拖动回归，共 11 个用例。
 - `scripts/capture-showcase.sh`：调用测试构建 `--capture-showcase` 在自绘不透明背景上布置并截面截取真实产品视图（01–07），再挂载最终 DMG 并验证 Finder 安装窗为最顶层普通窗口后截取 08；不读取任何用户数据。
 
-桌面原地选句自动回归（在 `test-management.sh` 中）覆盖：横排跨行/反向/空白/选区菜单/复制/摘录写盘+重读/重复提示、双语长诗滚动坐标、软折行不插换行、组合字符不拆散、竖排跨列/反向/菜单/复制/摘录、旧摘只复制/查询、换诗与失焦清理、轮播暂停恢复与原有暂停保持。
+桌面原地选句自动回归（在 `test-management.sh` 中）覆盖：横排/竖排双击选词（中文自然分词合并、英文整词、不限 4 字、无法分词回退单字）、三击整句、同行标点分句、软折行整句、第三下按住逐句扩选/反向/回缩、竖排跨列、组合字符不拆散，以及原有横排跨行/反向/空白/选区菜单/复制/摘录写盘+重读/重复提示、双语长诗滚动坐标、软折行不插换行、竖排跨列/反向/菜单/复制/摘录、旧摘只复制/查询、换诗与失焦清理、轮播暂停恢复与原有暂停保持。回形针回归 `PIN-CONTROL-TEST` 覆盖固定/解除、状态持久化与重启、自动唤醒不改诗、解除恢复普通间隔、手动切下一首、限时/今日固定、短时到期、原已暂停保持、横竖/深浅/极简/透明布局无重叠与尺寸变化，以及旧摘/无诗/恢复提示门控。
 
 ## 1.7.0 起保留的测试与验证证据
 
@@ -97,6 +101,13 @@
 - 鼠标落在正文实际字形上才开始选区并消费事件；可选正文视图覆盖 `mouseDownCanMoveWindow` 返回 false，避免 AppKit 在视图处理前把拖动当作背景拖窗。空白处点击若窗口已解锁（`isMovableByWindowBackground`）则显式调用 `performDrag(with:)` 移动诗卡并记忆位置，否则按普通视图处理；锁定状态下仍可拖选。右键选区保留选区并显示「摘录选文 / 复制 / 查询」；无选区或空白处右键回退原卡片菜单。旧摘卡禁用摘录，仅保留「复制 / 查询」。
 - 「查询」使用公开的 `NSView.showDefinition(for:at:)` 调用系统词典；「摘录选文」复用 `RotationEngine.addExcerpt` 与相同成功/重复/失败提示（卡片内短暂提示，不新增常驻控件或设置）。
 - 拖动或选区菜单期间通过 `RotationEngine.setSelectionInteractionPaused` 暂停轮播，结束恢复原状态；换诗、应用失去焦点、点击外部清除选区。
+- 多击手势使用原生 `NSEvent.clickCount`：`TextSelectionUnits.swift` 对每条硬换行做 `NLTokenizer(unit: .word)` 分词并合并相邻单字中文词、合并连字符英文复合词（不设 4 字上限），句单位按句末标点（`。！？.!?…` 及闭合引号/括号）切分并保留标点，逗号不拆分，空行不选。横排与竖排共用单位解析；竖排将右到左每列上到下的单位映射为阅读顺序。拖选模式区分字符/词/句，三击第三下按住可逐句正向/反向扩选并回缩；非文字组合字素按完整字素回退。
+
+### 桌面回形针固定当前诗
+
+- `DesktopPoemWindow` 在右上角新增独立紧凑的 `pinCapsule`/`pinButton`（强制深色 HUD 外观、原生模板 `paperclip` 符号、连续圆角），位于顶部留白带内，不移动正文、不遮挡题名/朱印/收藏/选区、不改变卡片尺寸。未固定时仅悬停显示；固定时低调常显（alpha 约 0.72），悬停仍可连同其余四个悬停按钮一起展开，其余按钮不常显。
+- 状态不落地第二份：`AppDelegate` 注入 `pinStateProvider`（读取 `engine.currentExcerpt == nil && engine.isPinnedActive`）与 `onTogglePin`（复用 `engine.pinCurrentPoem(.untilManual)` / `engine.clearPin(save: true)`），因此与菜单栏限时/今日固定、到期、手动切诗解除完全同步，不新增设置。
+- 旧摘卡、无诗、恢复提示及缺少 provider 时隐藏且不响应点击。`layoutHoverTools` 在渲染、悬停进出、锁定位切换与点击后统一布局；固定状态下悬停胶囊向左让出回形针并保持 6pt 间距，避免互相遮挡。眉题在固定提示较长时单行尾部截断，保证竖排卡片高度不变。锁定时按钮位于最上层，可直接点击固定/解除。
 
 ## 数据目录与文件清单
 
@@ -132,9 +143,10 @@ THIRD-PARTY-NOTICES.txt        # 第三方来源、译文构成与许可
 │   ├── PublicLibraryManager.swift # 公版清单、时间优先备份、升级/回滚/中断恢复
 │   ├── PoemExcerpts.swift       # 诗摘模型/存储/ExcerptTextView 阅读配置与选区文本工具
 │   ├── PoemManagement.swift     # 管理偏好、回收站两阶段提交
-│   ├── DesktopPoemWindow.swift  # 桌面诗卡、主题、悬停胶囊、选句接线、短暂提示
+│   ├── DesktopPoemWindow.swift  # 桌面诗卡、主题、悬停胶囊/回形针、选句接线、短暂提示
 │   ├── OutlinedTextView.swift   # 描边文字视图、横排选区/菜单、排版构建、旧摘展示构建
 │   ├── VerticalPoemView.swift   # Core Text 竖排、竖排选区几何与菜单
+│   ├── TextSelectionUnits.swift # 字符/词/句单位解析（中文分词合并、英文整词、诗句标点边界）
 │   ├── TextSelectionSupport.swift # 选区菜单、剪贴板、showDefinition 原生查询
 │   ├── FullPoemReaderPanel.swift# 全文阅读面板（显式文档视图布局）
 │   ├── LibraryBrowserWindow.swift # 三栏诗库、管理/多选摘要、阅读区布局
@@ -145,7 +157,7 @@ THIRD-PARTY-NOTICES.txt        # 第三方来源、译文构成与许可
 │   ├── LibrarySelfTests.swift / ManagementSelfTests.swift / ExcerptSelfTests.swift
 │   ├── LookupSelfTest.swift / RC2SelfTests.swift / TestSupport.swift
 │   ├── ReaderUITests.swift       # 全文/浏览器正文真实窗口裁切 + OCR
-│   ├── DesktopSelectionLiveTests.swift # 桌面选句真实 OS 事件 + 窗口捕获
+│   ├── DesktopSelectionLiveTests.swift # 桌面选句/多击/回形针真实 OS 事件 + 窗口捕获
 │   └── ShowcaseCapture.swift     # 展示图 01–07 的隔离产品视图布置与截取
 ├── Resources/                   # Info.plist、图标、DMG 背景、en/zh-Hans lproj
 ├── data/                        # 2,448 首公版诗库、清单、私人诗库示例
