@@ -156,6 +156,11 @@ func runSmokeTest() -> Int32 {
     guard let pxReader = verifyNonEmptyPixels(in: reader.contentView!, label: "full-reader") else { return 1 }
     reader.triggerViewAuthorForTesting()
 
+    guard !reader.isVisible else {
+        print("SMOKE-TEST FAIL: same-author jump did not close FullReader")
+        return 1
+    }
+
     guard browser.testingDrilledAuthor == sPoem.author,
           !browser.testingDisplayedPoems.isEmpty,
           browser.testingDisplayedPoems.allSatisfy({ $0.author == sPoem.author }),

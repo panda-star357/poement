@@ -336,6 +336,7 @@ final class FullPoemReaderPanel: NSPanel, NSWindowDelegate {
     @objc private func actionAuthor() {
         guard let poem = currentPoem else { return }
         onViewAuthor?(poem.author, poem.key)
+        close()
     }
 
     @objc private func actionClose() {

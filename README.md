@@ -138,7 +138,7 @@ Poement 是一款安静、轻量的 **macOS 原生桌面读诗应用**（Swift /
 - [片刻 · 诗是怎么长出来的](docs/STORY.md) · [贡献者与 AI 协作](docs/CONTRIBUTORS.md)
 
 - [安装与更新（中英图文）](docs/INSTALL.md)
-- [v1.7.1 发布说明](docs/RELEASE-NOTES-1.7.1.md) · [v1.7.0 发布说明](docs/RELEASE-NOTES-1.7.0.md) · [v1.6.1 历史说明](docs/RELEASE-NOTES-1.6.1.md)
+- [v1.7.2 发布说明](docs/RELEASE-NOTES-1.7.2.md) · [v1.7.1 发布说明](docs/RELEASE-NOTES-1.7.1.md) · [v1.7.0 发布说明](docs/RELEASE-NOTES-1.7.0.md) · [v1.6.1 历史说明](docs/RELEASE-NOTES-1.6.1.md)
 - [开发、构建、测试与仓库结构](docs/DEVELOPMENT.md)
 - [公版诗库校勘记录](docs/LIBRARY-CORRECTIONS-1.6.1.md) · [竖排版心记录](docs/VERTICAL-LAYOUT-1.6.1.md)
 - [第三方来源与译文许可](THIRD-PARTY-NOTICES.txt) · [MIT License](LICENSE)
