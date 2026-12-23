@@ -1,6 +1,6 @@
 # Poement · 片刻 · 诗
 
-**简体中文** · [English](README.en.md)
+**简体中文** · [English](README.en.md) · [官网 www.poement.com](https://www.poement.com/)
 
 在桌面的一角，留一首诗的位置。
 
