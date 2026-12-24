@@ -896,13 +896,21 @@ final class RotationEngine {
     }
 
     #if POEMENT_SELF_TESTS
+    /// Fixed revisit evaluation clock. Candidate checks must not depend on the
+    /// wall-clock date of the machine running the tests.
+    static let testingRevisitEvaluationDate = Date(timeIntervalSince1970: 1_800_000_000)
+    /// Default forced-display time: 31 days before the evaluation clock, so a
+    /// later candidate check is outside the 30-day cooldown unless a test
+    /// passes an explicit `at:` date.
+    static let testingRevisitShownDate = testingRevisitEvaluationDate.addingTimeInterval(-31 * 24 * 60 * 60)
+
     var testingRevisitState: RevisitStateFile { revisitState }
     var testingRevisitCandidateIDs: [String] {
-        revisitCandidates(at: Date(timeIntervalSince1970: 1_800_000_000)).map(\.id)
+        revisitCandidates(at: Self.testingRevisitEvaluationDate).map(\.id)
     }
 
     @discardableResult
-    func testingShowExcerpt(id: String, at date: Date = Date()) -> Bool {
+    func testingShowExcerpt(id: String, at date: Date = RotationEngine.testingRevisitShownDate) -> Bool {
         guard let excerpt = excerpts.first(where: { $0.id == id }) else { return false }
         showRevisitExcerpt(excerpt, at: date)
         return true
