@@ -279,17 +279,9 @@ enum ManagementFileWriter {
     ) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let existingData: Data?
-        if fm.fileExists(atPath: url.path) {
-            guard let current = try? Data(contentsOf: url) else {
-                throw PoemManagementError.corruptExisting(url.lastPathComponent)
-            }
-            if let previousData, current != previousData {
-                throw PoemManagementError.writeBusy(url.lastPathComponent)
-            }
-            existingData = current
-        } else {
-            existingData = nil
+        let existingData = try LibraryStore.readIfPresent(url)
+        guard existingData == previousData else {
+            throw PoemManagementError.writeBusy(url.lastPathComponent)
         }
 
         var backupURL: URL?
@@ -301,6 +293,9 @@ enum ManagementFileWriter {
             )
         }
 
+        guard try LibraryStore.readIfPresent(url) == existingData else {
+            throw PoemManagementError.writeBusy(url.lastPathComponent)
+        }
         var didWrite = false
         do {
             try LibraryStore.atomicWrite(data: data, to: url)
@@ -397,9 +392,9 @@ enum PoemManagementStore {
         guard let data = try? Data(contentsOf: url) else {
             throw PoemManagementError.corruptExisting("my-poems.json")
         }
-        let trimmed = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if trimmed.isEmpty {
-            return PrivateSnapshot(data: Data("[]\n".utf8), objects: [], objectsByID: [:], poems: [])
+        if let text = String(data: data, encoding: .utf8),
+           text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return PrivateSnapshot(data: data, objects: [], objectsByID: [:], poems: [])
         }
         let object: Any
         do {

@@ -522,7 +522,7 @@ enum PoemExcerptStore {
         case .failure(let error):
             throw error
         }
-        if let previousData, currentData != previousData {
+        if currentData != previousData {
             // The file changed since the caller loaded it.
             throw ExcerptStoreError.writeBusy
         }
@@ -550,6 +550,7 @@ enum PoemExcerptStore {
         case .failure(let error):
             throw error
         }
+        guard currentData == previousData else { throw ExcerptStoreError.writeBusy }
         guard let index = current.excerpts.firstIndex(where: { $0.id == id }) else {
             throw ExcerptStoreError.notFound
         }
@@ -576,6 +577,7 @@ enum PoemExcerptStore {
         case .failure(let error):
             throw error
         }
+        guard currentData == previousData else { throw ExcerptStoreError.writeBusy }
         var updated = current
         updated.excerpts.removeAll { $0.id == excerpt.id }
         let safeIndex = max(0, min(index, updated.excerpts.count))
@@ -593,15 +595,8 @@ enum PoemExcerptStore {
             throw ExcerptStoreError.verificationFailed(localized("记录字段不完整或 ID 重复"))
         }
         let url = fileURL(in: libraryDir)
-        let existingData: Data?
-        if FileManager.default.fileExists(atPath: url.path) {
-            existingData = try? Data(contentsOf: url)
-            if let previousData, existingData != previousData {
-                throw ExcerptStoreError.writeBusy
-            }
-        } else {
-            existingData = nil
-        }
+        let existingData = try LibraryStore.readIfPresent(url)
+        guard existingData == previousData else { throw ExcerptStoreError.writeBusy }
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -623,6 +618,7 @@ enum PoemExcerptStore {
             throw ExcerptStoreError.writeFailed(localized("测试注入：写入失败"))
         }
         #endif
+        guard try LibraryStore.readIfPresent(url) == existingData else { throw ExcerptStoreError.writeBusy }
         do {
             try LibraryStore.atomicWrite(data: data, to: url)
         } catch {

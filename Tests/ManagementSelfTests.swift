@@ -3880,7 +3880,6 @@ private func runPinControlTests(root: URL, settings: AppSettings) -> Int32? {
         dw.testingShowHoverCapsule(true)
         let pinFrameHover = dw.testingPinCapsuleFrame
         let hoverFrame = dw.testingHoverCapsuleFrame
-        let hoverVisibleEyebrow = eyebrowDisplayedText()
         guard mgmtAssert(!dw.testingPinButtonHidden, "pin-control: paperclip not visible on hover"),
               mgmtAssert(!dw.testingHoverCapsule.isHidden && dw.testingHoverCapsule.alphaValue == 1, "pin-control: hover toolbar not visible on hover"),
               mgmtAssert(dw.testingHoverButtons.allSatisfy { !$0.isHidden }, "pin-control: existing hover buttons missing on hover"),

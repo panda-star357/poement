@@ -382,7 +382,6 @@ func runDesktopSelectionLive(outputDir: String) -> Int32 {
     let body = window.testingBodyOutlinedView
     let vertical = window.testingVerticalPoemView
     let libDir = LibraryStore.resolveLibraryDirectory()
-    let excerptsURL = libDir.appendingPathComponent("excerpts.json")
 
     func scenarioPoemID() -> String {
         (scenario == "long" || scenario == "gestures-long") ? "foreign300-frost-13" : "cp-26d573765f9527e5c72b"
@@ -685,7 +684,6 @@ func runDesktopSelectionLive(outputDir: String) -> Int32 {
 
     func runGesturesHorizontal() {
         let raw = (body.accessibilityValue() as? String) ?? ""
-        let ns = raw as NSString
         guard raw.hasPrefix("打起黄莺儿，\n莫教枝上啼。\n啼时惊妾梦，\n不得到辽西。") else { liveFail("gestures fixture body wrong: \(raw.debugDescription)") }
         func center(_ index: Int) -> NSPoint {
             guard let p = liveGlyphCenter(body: body, vertical: nil, window: window, charIndex: index) else { liveFail("glyph center missing for \(index)") }

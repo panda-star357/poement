@@ -360,19 +360,34 @@ func runExcerptTest() -> Int32 {
         return excerptTestFail("source edit/delete test failed: \(error.localizedDescription)")
     }
 
-    // 6. Remove and undo.
+    // 6. Stale edits must not overwrite another writer or consume undo.
+    let excerptURL = PoemExcerptStore.fileURL(in: tmp)
+    let initialBytes = try! Data(contentsOf: excerptURL)
+    let editedBytes = initialBytes + Data("\n".utf8)
+    try! editedBytes.write(to: excerptURL, options: .atomic)
+    guard case .failure(ExcerptStoreError.writeBusy) = engine2.removeExcerpt(id: original.id),
+          (try? Data(contentsOf: excerptURL)) == editedBytes else {
+        return excerptTestFail("stale removal overwrote external changes")
+    }
+    try! initialBytes.write(to: excerptURL, options: .atomic)
     guard case .success(let removed) = engine2.removeExcerpt(id: original.id) else {
         return excerptTestFail("remove failed")
     }
     guard excerptAssert(!engine2.excerpts.contains(where: { $0.id == original.id }), "remove did not update memory"),
           excerptAssert(engine2.canUndoExcerptRemoval, "undo unavailable") else { return 1 }
+    let removedBytes = try! Data(contentsOf: excerptURL)
+    try! editedBytes.write(to: excerptURL, options: .atomic)
+    guard case .failure(ExcerptStoreError.writeBusy) = engine2.undoLastExcerptRemoval(),
+          (try? Data(contentsOf: excerptURL)) == editedBytes, engine2.canUndoExcerptRemoval else {
+        return excerptTestFail("stale undo overwrote external changes")
+    }
+    try! removedBytes.write(to: excerptURL, options: .atomic)
     guard case .success(let restored) = engine2.undoLastExcerptRemoval() else {
         return excerptTestFail("undo failed")
     }
     guard excerptAssert(restored.id == removed.id && restored.text == removed.text, "undo restored wrong record") else { return 1 }
 
     // 7. Corrupt file: refuse to overwrite; old bytes stay.
-    let excerptURL = PoemExcerptStore.fileURL(in: tmp)
     let goodData = try! Data(contentsOf: excerptURL)
     try! Data("[{\"id\":".utf8).write(to: excerptURL, options: .atomic)
     let corruptEngine = makeExcerptTestEngine(dir: tmp, settings: settings)

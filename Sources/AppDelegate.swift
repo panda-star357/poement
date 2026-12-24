@@ -1313,7 +1313,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         idPrefix: PoemImporter.batchIDPrefix(),
                         in: self.engine.libraryDir
                     )
-                    try? ImportRecord(date: Date(), source: source, ids: result.added.map(\.id)).save(in: self.engine.libraryDir)
+                    let count = String(result.added.count)
+                    let message: String
+                    do {
+                        try ImportRecord(date: Date(), source: source, ids: result.added.map(\.id)).save(in: self.engine.libraryDir)
+                        message = localized("已导入 %@ 首到私人诗库。可在「诗库管理」中撤销本次导入。", count)
+                    } catch {
+                        message = localized("已导入 %@ 首，但无法保存撤销记录。请勿重复导入。「撤销上次导入」可能仍指向之前的批次。", count)
+                    }
                     self.engine.reloadLibraries(advanceIfNeeded: false)
                     if let first = result.added.first {
                         self.engine.showSpecificPoem(first)
@@ -1321,7 +1328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.libraryBrowser?.refreshData(preserveSelection: true)
                     self.showWarningAlert(
                         title: localized("导入完成"),
-                        message: localized("已导入 %@ 首到私人诗库。导入前的诗库已自动备份，可在「诗库管理」中撤销本次导入。", String(result.added.count))
+                        message: message
                     )
                     return .success(result.added.count)
                 } catch {

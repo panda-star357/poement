@@ -224,7 +224,9 @@
 "导入诗歌" = "Import Poems";
 "导入：%@" = "Imported: %@";
 "已在库" = "In Library";
-"已导入 %@ 首到私人诗库。导入前的诗库已自动备份，可在「诗库管理」中撤销本次导入。" = "Imported %@ poems into your private library. The previous library was backed up automatically; you can undo this import from Library.";
+"%@ 的 JSON 格式无效，已跳过。" = "Skipped %@ because its JSON is invalid.";
+"已导入 %@ 首到私人诗库。可在「诗库管理」中撤销本次导入。" = "Imported %@ poems into your private library. You can undo this import from Library.";
+"已导入 %@ 首，但无法保存撤销记录。请勿重复导入。「撤销上次导入」可能仍指向之前的批次。" = "Imported %@ poems, but the undo record could not be saved. Do not import them again. Undo Last Import may still refer to an earlier batch.";
 "已撤销导入" = "Import Undone";
 "已移除 %@ 首。" = "Removed %@ poems.";
 "应用" = "Apply";

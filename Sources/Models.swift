@@ -1123,13 +1123,11 @@ final class LibraryStore {
         let data = try Data(contentsOf: backupURL)
         let myURL = libraryDir.appendingPathComponent("my-poems.json")
 
-        var snapshot: URL? = nil
-        if FileManager.default.fileExists(atPath: myURL.path),
-           let curData = try? Data(contentsOf: myURL),
-           !(String(data: curData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
-            snapshot = try createPrivateBackup(of: myURL, in: libraryDir, kind: .preRestore)
+        let prior = try readIfPresent(myURL)
+        let snapshot = try prior.map { _ in
+            try createPrivateBackup(of: myURL, in: libraryDir, kind: .preRestore)
         }
-
+        try ensureUnmodified(myURL, since: prior)
         do {
             try atomicWrite(data: data, to: myURL)
             let verified = try loadLibrary(from: myURL, origin: .privateLib)
@@ -1139,7 +1137,7 @@ final class LibraryStore {
             try verifyAfterWrite?(verified)
             return (verified.count, snapshot)
         } catch {
-            if let snapshot, let snapData = try? Data(contentsOf: snapshot) {
+            if (try? Data(contentsOf: myURL)) == data, let snapshot, let snapData = try? Data(contentsOf: snapshot) {
                 try? atomicWrite(data: snapData, to: myURL)
                 _ = try? loadLibrary(from: myURL, origin: .privateLib)
             }
@@ -1171,13 +1169,12 @@ final class LibraryStore {
     }
 
     /// Reads and validates my-poems.json for a read-modify-write cycle and takes a regular backup first.
-    private static func loadPrivateForWrite(_ myURL: URL, libraryDir: URL) throws -> (array: [[String: Any]], ids: Set<String>, modDate: Date?, backup: URL?) {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: myURL.path) else { return ([], [], nil, nil) }
-        let modDate = (try? fm.attributesOfItem(atPath: myURL.path)[.modificationDate]) as? Date
-        let data = try Data(contentsOf: myURL)
-        let trimmedText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !trimmedText.isEmpty else { return ([], [], modDate, nil) }
+    private static func loadPrivateForWrite(_ myURL: URL, libraryDir: URL) throws -> (array: [[String: Any]], ids: Set<String>, original: Data?, backup: URL?) {
+        guard let data = try readIfPresent(myURL) else { return ([], [], nil, nil) }
+        if let text = String(data: data, encoding: .utf8),
+           text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ([], [], data, nil)
+        }
         let obj: Any
         do {
             obj = try JSONSerialization.jsonObject(with: data)
@@ -1189,13 +1186,17 @@ final class LibraryStore {
         }
         let validatedExisting = try loadLibrary(from: myURL, origin: .privateLib)
         let backup = try createPrivateBackup(of: myURL, in: libraryDir, kind: .regular)
-        return (existingArray, Set(validatedExisting.map(\.id)), modDate, backup)
+        return (existingArray, Set(validatedExisting.map(\.id)), data, backup)
     }
 
-    private static func ensureUnmodified(_ myURL: URL, since expected: Date?) throws {
-        guard let expected, FileManager.default.fileExists(atPath: myURL.path) else { return }
-        let current = (try? FileManager.default.attributesOfItem(atPath: myURL.path)[.modificationDate]) as? Date
-        if current != expected {
+    /// Only a missing file represents a new store. Propagate other read errors.
+    static func readIfPresent(_ url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+
+    private static func ensureUnmodified(_ myURL: URL, since expected: Data?) throws {
+        guard try readIfPresent(myURL) == expected else {
             throw LibraryError.externalModification("my-poems.json")
         }
     }
@@ -1225,7 +1226,7 @@ final class LibraryStore {
         let expectedCount = array.count
         let outData = try JSONSerialization.data(withJSONObject: array, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
 
-        try ensureUnmodified(myURL, since: loaded.modDate)
+        try ensureUnmodified(myURL, since: loaded.original)
         try atomicWrite(data: outData, to: myURL)
 
         do {
@@ -1239,7 +1240,7 @@ final class LibraryStore {
             let byID = Dictionary(reloaded.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             return (newIDs.compactMap { byID[$0] }, loaded.backup)
         } catch {
-            if let backup = loaded.backup {
+            if (try? Data(contentsOf: myURL)) == outData, let backup = loaded.backup {
                 try? _ = restorePrivateBackup(from: backup, in: libraryDir)
             }
             if error is LibraryError {
@@ -1264,7 +1265,7 @@ final class LibraryStore {
         let expectedIDs = loaded.ids.subtracting(ids)
         let outData = try JSONSerialization.data(withJSONObject: kept, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
 
-        try ensureUnmodified(myURL, since: loaded.modDate)
+        try ensureUnmodified(myURL, since: loaded.original)
         try atomicWrite(data: outData, to: myURL)
 
         do {
@@ -1274,7 +1275,7 @@ final class LibraryStore {
             }
             return removed
         } catch {
-            if let backup = loaded.backup {
+            if (try? Data(contentsOf: myURL)) == outData, let backup = loaded.backup {
                 try? _ = restorePrivateBackup(from: backup, in: libraryDir)
             }
             if error is LibraryError {

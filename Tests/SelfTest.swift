@@ -242,6 +242,45 @@ func runSelfTest() -> Int32 {
         guard assertCheck(rejectedInvalid, "appendPrivatePoem failed to reject invalid JSON"),
               assertCheck((try? Data(contentsOf: privURL)) == invalidJSON, "invalid JSON file was overwritten") else { return 1 }
 
+        // A decoding failure must never look like a new, empty library.
+        let damaged = Data([0xff, 0xfe, 0x81])
+        try damaged.write(to: privURL)
+        let attempted = try? LibraryStore.appendPrivatePoem(title: "测试", author: "测试", era: "当代", text: "第一行\n第二行", in: tmpDir)
+        guard assertCheck(attempted == nil && (try? Data(contentsOf: privURL)) == damaged,
+                          "invalid private bytes overwritten") else { return 1 }
+        let brokenImport = tmpDir.appendingPathComponent("broken.JSON")
+        try invalidJSON.write(to: brokenImport)
+        let parsed = try? PoemImporter.parseFile(brokenImport)
+        guard assertCheck(parsed == nil, "malformed JSON imported as poetry") else { return 1 }
+
+        try Data("[{\"title\":\"测试\",\"text\":\"一句\"}]".utf8).write(to: brokenImport)
+        let validImport = try PoemImporter.parseFile(brokenImport)
+        guard assertCheck(validImport.count == 1, "valid JSON import rejected") else { return 1 }
+        let recovery = tmpDir.appendingPathComponent("recovery.json")
+        try Data(validPrivSeed.utf8).write(to: recovery)
+        let recovered = try LibraryStore.restorePrivateBackup(from: recovery, in: tmpDir)
+        guard let preserved = recovered.preRestoreSnapshot,
+              assertCheck((try? Data(contentsOf: preserved)) == damaged, "restore lost damaged original") else { return 1 }
+
+        // A store appearing or disappearing is also a concurrent change.
+        let conflictDir = tmpDir.appendingPathComponent("preferences-conflict")
+        let prefURL = PoemManagementFiles.preferencesURL(in: conflictDir)
+        let prefs = PoemPreferencesFile()
+        let firstWrite = try PoemPreferencesStore.save(prefs, to: conflictDir, previousData: nil)
+        do {
+            _ = try PoemPreferencesStore.save(prefs, to: conflictDir, previousData: nil)
+            _ = assertCheck(false, "overwrote newly created preferences")
+            return 1
+        } catch PoemManagementError.writeBusy { }
+        guard assertCheck((try? Data(contentsOf: prefURL)) == firstWrite, "preferences changed") else { return 1 }
+        try fm.removeItem(at: prefURL)
+        do {
+            _ = try PoemPreferencesStore.save(prefs, to: conflictDir, previousData: firstWrite)
+            _ = assertCheck(false, "recreated deleted preferences")
+            return 1
+        } catch PoemManagementError.writeBusy { }
+        guard assertCheck(!fm.fileExists(atPath: prefURL.path), "preferences unexpectedly recreated") else { return 1 }
+
         // Test C1: Valid multi-append within same second creates ordered backups & pre-restore snapshot undo
         try validPrivSeed.data(using: .utf8)!.write(to: privURL)
         let added1 = try LibraryStore.appendPrivatePoem(title: "测试丙", author: "测试作者", era: "1980", text: "丙一\n丙二\n丙三", in: tmpDir)

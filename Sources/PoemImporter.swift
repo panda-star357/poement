@@ -80,12 +80,14 @@ struct ImportRecord: Codable {
 enum PoemImportError: LocalizedError {
     case fileTooLarge(String)
     case unreadable(String)
+    case invalidJSON(String)
     case nothingFound(String)
 
     var errorDescription: String? {
         switch self {
         case .fileTooLarge(let name): return localized("%@ 超过 20 MB，已跳过。", String(describing: name))
         case .unreadable(let name): return localized("%@ 无法按 UTF-8 文本读取。", String(describing: name))
+        case .invalidJSON(let name): return localized("%@ 的 JSON 格式无效，已跳过。", name)
         case .nothingFound(let name): return localized("%@ 中没有识别到诗歌。", String(describing: name))
         }
     }
@@ -107,6 +109,16 @@ enum PoemImporter {
         let data = try Data(contentsOf: url)
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
             throw PoemImportError.unreadable(name)
+        }
+        if url.pathExtension.lowercased() == "json" {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
+            guard let object = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)) else {
+                throw PoemImportError.invalidJSON(name)
+            }
+            var drafts: [ImportDraft] = []
+            collectJSON(object, context: JSONContext(), sourceName: name, depth: 0, into: &drafts)
+            guard !drafts.isEmpty else { throw PoemImportError.nothingFound(name) }
+            return drafts
         }
         let drafts = parse(text: text, sourceName: name)
         guard !drafts.isEmpty else { throw PoemImportError.nothingFound(name) }
