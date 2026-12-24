@@ -442,6 +442,19 @@ func runExcerptTest() -> Int32 {
         settings: revisitSettings,
         now: base.addingTimeInterval(-8 * 24 * 60 * 60)
     ) else { return excerptTestFail("revisit excerpt add failed") }
+    // Check eligibility directly, independent of random selection and daily limits.
+    func checkEligibilityBoundary(_ boundary: Date, label: String) -> Bool {
+        for offset in [-1, 0, 1] {
+            let date = boundary.addingTimeInterval(TimeInterval(offset))
+            let eligible = revisitEngine.testingRevisitCandidateIDs(at: date).contains(revisitExcerpt.id)
+            guard excerptAssert(eligible == (offset >= 0), "\(label) eligibility at offset \(offset)s was \(eligible)") else {
+                return false
+            }
+        }
+        return true
+    }
+    let matureAt = revisitExcerpt.createdAt.addingTimeInterval(7 * 86_400)
+    guard checkEligibilityBoundary(matureAt, label: "7-day age") else { return 1 }
     revisitEngine.updateSettings { s in s.revisitExcerptsEnabled = false }
     revisitEngine.updateSettings { s in s.revisitExcerptsEnabled = true }
     revisitEngine.randomProvider = { 0.01 }
@@ -464,6 +477,8 @@ func runExcerptTest() -> Int32 {
           excerptAssert(!revisitEngine.sessionHistory.contains(where: { $0.key.hasPrefix("excerpt:") }), "revisit polluted session history") else { return 1 }
     guard excerptAssert(revisitEngine.testingRevisitState.lastRevisitDay == ExcerptDateFormatter.dayKey(for: base), "revisit day not recorded"),
           excerptAssert(revisitEngine.testingRevisitState.excerptLastShownAt[revisitExcerpt.id] != nil, "revisit cooldown not recorded") else { return 1 }
+    let cooldownEndsAt = base.addingTimeInterval(30 * 86_400)
+    guard checkEligibilityBoundary(cooldownEndsAt, label: "30-day cooldown") else { return 1 }
     // The next day's first tick ends the excerpt and shows a normal poem, not another excerpt.
     revisitEngine.next(isManual: false, at: base.addingTimeInterval(86_400), allowRevisitExcerpt: true)
     guard excerptAssert(revisitEngine.currentExcerpt == nil, "excerpt chained across day") else { return 1 }

@@ -906,7 +906,11 @@ final class RotationEngine {
 
     var testingRevisitState: RevisitStateFile { revisitState }
     var testingRevisitCandidateIDs: [String] {
-        revisitCandidates(at: Self.testingRevisitEvaluationDate).map(\.id)
+        testingRevisitCandidateIDs(at: Self.testingRevisitEvaluationDate)
+    }
+
+    func testingRevisitCandidateIDs(at date: Date) -> [String] {
+        revisitCandidates(at: date).map(\.id)
     }
 
     @discardableResult
