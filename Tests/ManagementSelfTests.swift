@@ -16,6 +16,15 @@ private func mgmtAssert(_ condition: @autoclosure () -> Bool, _ message: String)
     return true
 }
 
+// The copy indicator resets asynchronously on the main queue. A busy CI
+// runner may dispatch that callback later than its one-second deadline.
+private func waitForCopyReset(_ reset: () -> Bool) {
+    let deadline = DispatchTime.now() + 4
+    while !reset() && DispatchTime.now() < deadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    }
+}
+
 private let mgmtPublicJSON = """
 [
   {
@@ -3410,7 +3419,7 @@ private func runUI171Tests(root: URL, settings: AppSettings) -> Int32? {
         shortPanel.testingCopyButton.performClick(nil)
         guard mgmtAssert(panelCopied && shortPanel.testingCopyButton.title == localized("已复制"), "full reader copy feedback title: \(shortPanel.testingCopyButton.title)"),
               mgmtAssert(shortPanel.testingCopyButton.image != nil && shortPanel.testingCopyButton.image?.isTemplate == true, "full reader copy checkmark missing") else { return 1 }
-        RunLoop.current.run(until: Date().addingTimeInterval(1.15))
+        waitForCopyReset { shortPanel.testingCopyButton.title == localized("复制全文") }
         guard mgmtAssert(shortPanel.testingCopyButton.title == localized("复制全文"), "full reader copy feedback did not reset") else { return 1 }
         shortPanel.close()
 
@@ -3490,7 +3499,7 @@ private func runUI171Tests(root: URL, settings: AppSettings) -> Int32? {
             dw.onCopy = { desktopCopied = true }
             dw.testingCopyButton.performClick(nil)
             guard mgmtAssert(desktopCopied && dw.testingCopyButton.toolTip == localized("已复制") && dw.testingCopyButton.image != nil, "desktop copy checkmark feedback") else { return 1 }
-            RunLoop.current.run(until: Date().addingTimeInterval(1.15))
+            waitForCopyReset { dw.testingCopyButton.toolTip == localized("复制全文") && dw.testingCopyButton.image != nil }
             guard mgmtAssert(dw.testingCopyButton.toolTip == localized("复制全文") && dw.testingCopyButton.image != nil, "desktop copy feedback did not reset") else { return 1 }
             dw.testingShowHoverCapsule(true)
             guard mgmtAssert(dw.testingHoverCapsule.alphaValue == 1, "test hover capsule visibility") else { return 1 }
@@ -3559,7 +3568,7 @@ private func runUI171Tests(root: URL, settings: AppSettings) -> Int32? {
         mBrowser.testingCopyButton.performClick(nil)
         guard mgmtAssert(copiedPoemKey == pubTwoP.key && mBrowser.testingCopyButton.title == localized("已复制"), "browser copy feedback title: \(mBrowser.testingCopyButton.title)"),
               mgmtAssert(mBrowser.testingCopyButton.image != nil && mBrowser.testingCopyButton.image?.isTemplate == true && mBrowser.testingCopyButton.toolTip == localized("已复制"), "browser copy checkmark missing") else { return 1 }
-        RunLoop.current.run(until: Date().addingTimeInterval(1.15))
+        waitForCopyReset { mBrowser.testingCopyButton.title == localized("复制") }
         guard mgmtAssert(mBrowser.testingCopyButton.title == localized("复制"), "browser copy feedback did not reset: \(mBrowser.testingCopyButton.title)") else { return 1 }
         // Empty selection.
         mBrowser.testingSelectPoemKeys([])
