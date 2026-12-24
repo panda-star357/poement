@@ -136,7 +136,7 @@ Off by default. When explicitly enabled, previously saved lines occasionally ret
 ## Usage & Development Docs
 
 - [Install & Update (bilingual)](docs/INSTALL.md)
-- [v1.7.2 Release Notes](docs/RELEASE-NOTES-1.7.2.md) · [v1.7.1 Release Notes](docs/RELEASE-NOTES-1.7.1.md) · [v1.7.0 Release Notes](docs/RELEASE-NOTES-1.7.0.md) · [v1.6.1 history](docs/RELEASE-NOTES-1.6.1.md)
+- [v1.7.3 Release Notes](docs/RELEASE-NOTES-1.7.3.md) · [v1.7.2 Release Notes](docs/RELEASE-NOTES-1.7.2.md) · [v1.7.1 Release Notes](docs/RELEASE-NOTES-1.7.1.md) · [v1.7.0 Release Notes](docs/RELEASE-NOTES-1.7.0.md) · [v1.6.1 history](docs/RELEASE-NOTES-1.6.1.md)
 - [How Poement began (中文)](docs/STORY.md) · [Contributors and AI collaboration](docs/CONTRIBUTORS.md)
 - [Development, build, tests, and repository layout](docs/DEVELOPMENT.md)
 - [Library corrections](docs/LIBRARY-CORRECTIONS-1.6.1.md) · [Vertical layout notes](docs/VERTICAL-LAYOUT-1.6.1.md)
